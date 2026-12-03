@@ -5,8 +5,16 @@ SERVER = backend/main.cpp $(FS) backend/img/bmp.cpp backend/worker/worker.cpp \
          backend/server/json.cpp backend/server/jobs.cpp backend/server/scheduler.cpp backend/server/http.cpp
 HEADERS = $(wildcard backend/*.hpp backend/*/*.hpp)
 
-.PHONY: all
+.PHONY: all test clean
 all: build/server build/fs_bench build/verify_serial build/bench_schedule build/e2e_test
+
+test: all
+	./build/e2e_test
+	./build/fs_bench
+	./build/bench_schedule --workers 4
+
+clean:
+	rm -rf build
 
 build:
 	mkdir -p $@

@@ -389,6 +389,14 @@ input:focus, select:focus {
   align-items: start;
 }
 
+.workspace > *,
+.sidebar,
+.main-stage,
+.inspector-col,
+.panel {
+  min-width: 0;
+}
+
 .inspector-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -397,14 +405,19 @@ input:focus, select:focus {
 }
 
 @media (max-width: 1180px) {
-  .kpi-strip { grid-template-columns: repeat(2, 1fr); }
-  .workspace { grid-template-columns: 1fr; }
+  .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workspace { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 820px) {
   .topbar { padding: 0 16px; }
   .app-shell { padding: 16px; }
-  .kpi-strip, .inspector-grid { grid-template-columns: 1fr; }
+  .kpi-strip, .inspector-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 640px) {
+  .brand-sub, .live-pill { display: none; }
+  .user-pill, #logout-btn { white-space: nowrap; }
 }
 
 /* Material 3 Tonal Panels */
@@ -742,9 +755,13 @@ input:focus, select:focus {
   border-radius: var(--radius-md);
   padding: 18px 20px;
   overflow-x: auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
-.gantt-inner { min-width: 100%; }
+.gantt-inner {
+  min-width: 100%;
+}
 
 .gantt-row {
   display: grid;

@@ -662,7 +662,9 @@
     const ts = ev.timestamp_ms;
     if (pid && !state.knownPids.includes(pid)) state.knownPids.push(pid);
 
-    if (ev.type === "DISPATCH" && pid) {
+    if (ev.type === "WORKER_SPAWN" && pid) {
+      state.deadPids.delete(pid);
+    } else if (ev.type === "DISPATCH" && pid) {
       if (state.ganttOriginMs === null || ts < state.ganttOriginMs) state.ganttOriginMs = ts;
       state.ganttSpans.push({
         pid,

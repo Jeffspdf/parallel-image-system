@@ -31,12 +31,20 @@ bash scripts/run_server.sh
 
 ```sh
 make all
-./build/e2e_test
+make test   # 一键运行 e2e_test、fs_bench 与 bench_schedule
 ./build/verify_serial input.bmp output.bmp --operation blur
-./build/fs_bench
-./build/bench_schedule --workers 4
+make clean  # 清理构建产物
 ```
 
 串行校验工具的两个文件参数分别为上传的原图和导出的结果。退出码 0 表示逐像素一致，1 表示尺寸或像素不同，2 表示输入错误。可将操作换为 `grayscale` 或 `invert`。缓存基准每轮使用同一块访问序列和独立冷缓存。调度基准使用相同的模拟到达时间和图块耗时，高优先级等待时间从提交计到首次派发，普通作业周转时间从提交计到最后一块完成。
+
+## 跨终端局域网演示（Ubuntu 虚拟机）
+
+默认仅监听 `127.0.0.1` 以避免暴露演示账号。如需从宿主机或同一局域网内其他电脑（如教师演示端）访问：
+
+1. 启动时指定 `--bind 0.0.0.0`：`bash scripts/run_server.sh --bind 0.0.0.0 --port 8080`。
+2. **Bridged（桥接）模式**：在虚拟机内执行 `hostname -I` 获取局域网 IP，其他电脑直接访问 `http://<虚拟机IP>:8080/`。
+3. **VirtualBox NAT 模式**：在虚拟机网络设置中添加端口转发规则（宿主机 TCP `8080` → 虚拟机 TCP `8080`），宿主机访问 `http://127.0.0.1:8080/`，同局域网设备访问 `http://<宿主机局域网IP>:8080/`（需允许 Windows 防火墙放行 8080 端口，且路由器未开启客户端隔离）。
+4. 本服务为明文 HTTP，仅适用于课堂局域网演示，请勿直接暴露到公网。
 
 在界面提交带 `demo_delay_ms` 的普通作业，等工作进程各自取到图块后提交高优先级作业。在管理员界面观察下一空闲进程优先领取高优先级图块。通过管理按钮或终端 `kill -9 <工作进程PID>` 终止忙碌进程，查看该块历史中的 `failed_killed` 和后继尝试，核对完成数及最终像素。用 Ctrl+C 停服，再以同一镜像启动，重新登录后可查看作业并再次导出结果。
