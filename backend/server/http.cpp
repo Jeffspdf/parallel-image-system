@@ -1,5 +1,6 @@
 #include "http.hpp"
 #include <algorithm>
+#include <arpa/inet.h>
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -282,11 +283,13 @@ void handle(int fd,Scheduler& s,Sessions& sessions,const std::atomic<bool>& stop
     send_all(fd,res.body);
 }
 }
-void serve(Scheduler& s,int port,const std::atomic<bool>& stopping) {
+void serve(Scheduler& s,int port,const std::atomic<bool>& stopping,const std::string& bind_addr) {
     Fd listener(socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0));
     int yes=1;
     setsockopt(listener.n,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof(yes));
-    sockaddr_in addr{}; addr.sin_family=AF_INET; addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK); addr.sin_port=htons(port);
+    sockaddr_in addr{}; addr.sin_family=AF_INET; addr.sin_port=htons(port);
+    if (inet_pton(AF_INET,bind_addr.c_str(),&addr.sin_addr)!=1)
+        throw std::invalid_argument("invalid --bind IPv4 address: "+bind_addr);
     if (bind(listener.n,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))<0 || listen(listener.n,64)<0)
         throw std::system_error(errno,std::generic_category(),"listen");
     Sessions sessions;

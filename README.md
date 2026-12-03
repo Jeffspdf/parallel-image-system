@@ -11,7 +11,7 @@ bash scripts/setup_ubuntu.sh
 bash scripts/run_server.sh
 ```
 
-`make` 生成 `build/server` 和 `build/fs_bench`。启动脚本透传参数，例如 `bash scripts/run_server.sh --disk disk.img --workers 4 --port 8080 --cache-capacity 256`。默认值与该示例相同，工作进程数至少为 4，缓存容量单位是块，设为 0 可关闭缓存。服务将当前工作目录中的 `frontend/` 托管到根路径。浏览器打开 `http://localhost:8080/`，管理员为 `admin / admin123`，普通用户为 `user1 / 123456` 和 `user2 / 123456`。API 以 [接口文档](docs/INTERFACE.md) 为准。集群详情仅管理员可见，普通用户的事件流按作业所有者过滤。
+`make` 生成 `build/server` 和 `build/fs_bench`。启动脚本透传参数，例如 `bash scripts/run_server.sh --disk disk.img --bind 127.0.0.1 --workers 4 --port 8080 --cache-capacity 256`（如需从宿主机访问虚拟机，可加 `--bind 0.0.0.0`）。默认值与该示例相同，工作进程数至少为 4，缓存容量单位是块，设为 0 可关闭缓存。服务将当前工作目录中的 `frontend/` 托管到根路径。浏览器打开 `http://localhost:8080/`，管理员为 `admin / admin123`，普通用户为 `user1 / 123456` 和 `user2 / 123456`。API 以 [接口文档](docs/INTERFACE.md) 为准。集群详情仅管理员可见，普通用户的事件流按作业所有者过滤。
 
 ## 磁盘与恢复
 
@@ -30,6 +30,7 @@ bash scripts/run_server.sh
 ## 验证与课堂演示
 
 ```sh
+python3 scripts/e2e_test.py
 python3 scripts/verify_serial.py input.bmp output.bmp --operation blur
 ./build/fs_bench
 python3 scripts/bench_schedule.py --workers 4

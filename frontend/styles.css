@@ -322,6 +322,89 @@ select {
 .dot.running { background: var(--warning); }
 .dot.completed { background: var(--success); }
 .dot.retried { background: var(--danger); }
+.dot.gantt-normal { background: #3b82f6; }
+.dot.gantt-high { background: #a855f7; }
+.dot.gantt-killed { background: #ef4444; }
+
+/* 进程时间线甘特图 */
+.gantt-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  overflow-x: auto;
+}
+
+.gantt-row {
+  display: grid;
+  grid-template-columns: 96px 1fr;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.gantt-row:last-child { margin-bottom: 0; }
+
+.gantt-pid {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.gantt-pid.dead { color: var(--muted); text-decoration: line-through; }
+
+.gantt-track {
+  position: relative;
+  height: 24px;
+  background: rgba(30, 41, 59, 0.7);
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid rgba(51, 65, 85, 0.6);
+}
+
+.gantt-bar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  min-width: 18px;
+  border-radius: 3px;
+  font-size: 10px;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.gantt-bar.prio-normal { background: #2563eb; }
+.gantt-bar.prio-high { background: #9333ea; }
+.gantt-bar.state-running {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255,255,255,0.16) 0,
+    rgba(255,255,255,0.16) 6px,
+    transparent 6px,
+    transparent 12px
+  );
+}
+.gantt-bar.state-killed {
+  background: #dc2626 !important;
+  border-color: #fca5a5;
+}
+
+.gantt-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--muted);
+  margin-top: 6px;
+  padding-left: 104px;
+}
 
 .tile-canvas {
   display: grid;

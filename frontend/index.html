@@ -11,7 +11,7 @@
     <div class="brand">
       <span class="brand-dot"></span>
       <span>并行图像处理与故障恢复系统</span>
-      <span class="subtitle">OS Course Project · C++ / SimFS / Multi-Process</span>
+      <span class="subtitle">OS Course Project · C++17 / SimFS / Multi-Process</span>
     </div>
     <div id="user-bar" class="user-bar hidden">
       <span id="user-badge" class="badge"></span>
@@ -48,10 +48,13 @@
     <!-- 左栏：提交作业 + 作业列表 -->
     <aside class="sidebar">
       <section class="card">
-        <h2>提交图像处理作业</h2>
+        <div class="card-head">
+          <h2>提交图像处理作业</h2>
+          <button type="button" id="gen-demo-btn" class="btn btn-chip" title="自动生成一张 480×320 彩色测试图用于演示">生成演示彩图</button>
+        </div>
         <form id="job-form">
-          <label>选择图像 (PNG / JPG / BMP)
-            <input type="file" id="image-input" accept="image/*" required />
+          <label>选择图像 (PNG / JPG / BMP，保持原分辨率)
+            <input type="file" id="image-input" accept="image/*" />
           </label>
           <div id="preview-info" class="muted small"></div>
           <div class="row-2">
@@ -72,13 +75,15 @@
           <div class="row-2">
             <label>分块网格
               <select id="grid-select">
-                <option value="4x4" selected>4 × 4 (16 块)</option>
-                <option value="3x4">3 × 4 (12 块)</option>
+                <option value="1x1">1 × 1 (1 块)</option>
+                <option value="2x2">2 × 2 (4 块)</option>
                 <option value="2x4">2 × 4 (8 块)</option>
+                <option value="3x4">3 × 4 (12 块)</option>
+                <option value="4x4" selected>4 × 4 (16 块)</option>
                 <option value="6x6">6 × 6 (36 块)</option>
               </select>
             </label>
-            <label>演示延时 (ms)
+            <label>演示延时 (ms，0=性能模式)
               <input type="number" id="delay-input" value="800" min="0" max="10000" step="100" />
             </label>
           </div>
@@ -96,7 +101,7 @@
       </section>
     </aside>
 
-    <!-- 中栏：图像处理画布 + 单块执行历史 -->
+    <!-- 中栏：图像处理画布 + 进程并行时间线甘特图 + 单块执行历史 -->
     <section class="center-col">
       <section class="card">
         <div class="card-head">
@@ -119,8 +124,26 @@
 
       <section class="card">
         <div class="card-head">
+          <div>
+            <h2>进程并行时间线 (Worker PID 甘特图)</h2>
+            <p class="muted small">实时展示并行计算、高优先级插队与故障中断重派；点击任意色块可联动查看单块历史</p>
+          </div>
+          <div class="legend">
+            <span class="leg-item"><i class="dot gantt-normal"></i>普通</span>
+            <span class="leg-item"><i class="dot gantt-high"></i>高优 ★</span>
+            <span class="leg-item"><i class="dot gantt-killed"></i>被杀中断</span>
+            <button id="clear-timeline-btn" class="btn btn-ghost small">清空时间线</button>
+          </div>
+        </div>
+        <div id="gantt-timeline" class="gantt-box muted small">
+          等待调度事件...
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
           <h2>单块执行历史追溯</h2>
-          <span id="history-subtitle" class="muted small">点击上方画布中的任意图块查看</span>
+          <span id="history-subtitle" class="muted small">点击上方画布或时间线中的任意图块查看</span>
         </div>
         <div id="tile-history" class="history-box muted">
           未选择图块
@@ -128,17 +151,17 @@
       </section>
     </section>
 
-    <!-- 右栏：管理员调度与故障恢复监控 (管理员可见全部控制，普通用户看精简/提示) -->
-    <aside id="admin-col" class="right-col hidden">
-      <section class="card">
+    <!-- 右栏：管理员控制 + 调度队列 + 文件系统 + 事件流 -->
+    <aside id="right-col" class="right-col">
+      <section id="admin-workers-card" class="card hidden">
         <div class="card-head">
-          <h2>工作进程池</h2>
+          <h2>工作进程池 (管理员故障注入)</h2>
           <span id="worker-count" class="badge">0 个进程</span>
         </div>
         <div id="workers-list" class="workers-list"></div>
       </section>
 
-      <section class="card">
+      <section id="admin-queue-card" class="card hidden">
         <h2>就绪队列 (非抢占式优先级)</h2>
         <div class="queue-group">
           <div class="queue-label high">高优先级队列 <span id="q-high-count">(0)</span></div>
@@ -150,14 +173,14 @@
         </div>
       </section>
 
-      <section class="card">
-        <h2>自建文件系统 (SimFS) 状态</h2>
+      <section id="admin-fs-card" class="card hidden">
+        <h2>自建文件系统 (SimFS + LRU 缓存)</h2>
         <div id="fs-stats" class="fs-stats muted small">等待数据...</div>
       </section>
 
       <section class="card">
         <div class="card-head">
-          <h2>调度与故障事件时间线</h2>
+          <h2 id="events-title">调度与故障事件流</h2>
           <button id="clear-events-btn" class="btn btn-ghost small">清屏</button>
         </div>
         <div id="events-list" class="events-list"></div>
