@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>并行图像处理与故障恢复系统</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>并行图像处理与故障恢复系统</span>
+      <span class="subtitle">OS Course Project · C++ / SimFS / Multi-Process</span>
+    </div>
+    <div id="user-bar" class="user-bar hidden">
+      <span id="user-badge" class="badge"></span>
+      <button id="logout-btn" class="btn btn-ghost">退出登录</button>
+    </div>
+  </header>
+
+  <!-- 登录界面 -->
+  <main id="login-view" class="login-wrap">
+    <section class="card login-card">
+      <h1>系统登录</h1>
+      <p class="muted">支持多客户端并发访问，请选择或输入演示账号</p>
+      <form id="login-form">
+        <label>用户名
+          <input type="text" id="login-username" required placeholder="user1 / user2 / admin" />
+        </label>
+        <label>密码
+          <input type="password" id="login-password" required placeholder="123456 / admin123" />
+        </label>
+        <div id="login-error" class="error-msg hidden"></div>
+        <button type="submit" class="btn btn-primary full-width">登录</button>
+      </form>
+      <div class="quick-accounts">
+        <span class="muted">快捷填充：</span>
+        <button type="button" class="btn btn-chip" data-u="user1" data-p="123456">普通用户 user1</button>
+        <button type="button" class="btn btn-chip" data-u="user2" data-p="123456">普通用户 user2</button>
+        <button type="button" class="btn btn-chip" data-u="admin" data-p="admin123">管理员 admin</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- 主工作台 -->
+  <main id="app-view" class="workspace hidden">
+    <!-- 左栏：提交作业 + 作业列表 -->
+    <aside class="sidebar">
+      <section class="card">
+        <h2>提交图像处理作业</h2>
+        <form id="job-form">
+          <label>选择图像 (PNG / JPG / BMP)
+            <input type="file" id="image-input" accept="image/*" required />
+          </label>
+          <div id="preview-info" class="muted small"></div>
+          <div class="row-2">
+            <label>处理操作
+              <select id="op-select">
+                <option value="grayscale">灰度化 (Grayscale)</option>
+                <option value="invert">反色 (Invert)</option>
+                <option value="blur">均值模糊 (3×3 Blur)</option>
+              </select>
+            </label>
+            <label>优先级
+              <select id="priority-select">
+                <option value="normal">普通 (Normal)</option>
+                <option value="high">高优先级 (High)</option>
+              </select>
+            </label>
+          </div>
+          <div class="row-2">
+            <label>分块网格
+              <select id="grid-select">
+                <option value="4x4" selected>4 × 4 (16 块)</option>
+                <option value="3x4">3 × 4 (12 块)</option>
+                <option value="2x4">2 × 4 (8 块)</option>
+                <option value="6x6">6 × 6 (36 块)</option>
+              </select>
+            </label>
+            <label>演示延时 (ms)
+              <input type="number" id="delay-input" value="800" min="0" max="10000" step="100" />
+            </label>
+          </div>
+          <div id="submit-error" class="error-msg hidden"></div>
+          <button type="submit" class="btn btn-primary full-width">提交作业</button>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>作业列表</h2>
+          <button id="refresh-jobs-btn" class="btn btn-ghost small">刷新</button>
+        </div>
+        <div id="jobs-list" class="jobs-list"></div>
+      </section>
+    </aside>
+
+    <!-- 中栏：图像处理画布 + 单块执行历史 -->
+    <section class="center-col">
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 id="canvas-title">图像处理画布</h2>
+            <p id="canvas-meta" class="muted small">请在左侧选择或提交一个作业</p>
+          </div>
+          <div class="legend">
+            <span class="leg-item"><i class="dot pending"></i>等待</span>
+            <span class="leg-item"><i class="dot running"></i>计算中</span>
+            <span class="leg-item"><i class="dot completed"></i>已完成</span>
+            <span class="leg-item"><i class="dot retried"></i>发生过重试</span>
+            <button id="download-btn" class="btn btn-primary small hidden">下载完整结果</button>
+          </div>
+        </div>
+        <div id="tile-canvas" class="tile-canvas empty-state">
+          暂无选中作业
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>单块执行历史追溯</h2>
+          <span id="history-subtitle" class="muted small">点击上方画布中的任意图块查看</span>
+        </div>
+        <div id="tile-history" class="history-box muted">
+          未选择图块
+        </div>
+      </section>
+    </section>
+
+    <!-- 右栏：管理员调度与故障恢复监控 (管理员可见全部控制，普通用户看精简/提示) -->
+    <aside id="admin-col" class="right-col hidden">
+      <section class="card">
+        <div class="card-head">
+          <h2>工作进程池</h2>
+          <span id="worker-count" class="badge">0 个进程</span>
+        </div>
+        <div id="workers-list" class="workers-list"></div>
+      </section>
+
+      <section class="card">
+        <h2>就绪队列 (非抢占式优先级)</h2>
+        <div class="queue-group">
+          <div class="queue-label high">高优先级队列 <span id="q-high-count">(0)</span></div>
+          <div id="q-high-list" class="queue-chips"></div>
+        </div>
+        <div class="queue-group">
+          <div class="queue-label normal">普通优先级队列 <span id="q-normal-count">(0)</span></div>
+          <div id="q-normal-list" class="queue-chips"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>自建文件系统 (SimFS) 状态</h2>
+        <div id="fs-stats" class="fs-stats muted small">等待数据...</div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>调度与故障事件时间线</h2>
+          <button id="clear-events-btn" class="btn btn-ghost small">清屏</button>
+        </div>
+        <div id="events-list" class="events-list"></div>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
