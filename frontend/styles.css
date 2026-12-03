@@ -345,7 +345,8 @@ input:focus, select:focus {
 @media (max-width: 1220px) {
   .kpi-strip { grid-template-columns: repeat(2, 1fr); }
   .workspace { grid-template-columns: 300px minmax(0, 1fr); }
-  .right-col { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+  .right-col { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .right-col .events-panel { grid-column: 1 / -1; }
 }
 
 @media (max-width: 820px) {
@@ -694,6 +695,10 @@ input:focus, select:focus {
   overflow-x: auto;
 }
 
+.gantt-inner {
+  min-width: 100%;
+}
+
 .gantt-row {
   display: grid;
   grid-template-columns: 106px 1fr;
@@ -718,11 +723,11 @@ input:focus, select:focus {
 
 .gantt-track {
   position: relative;
-  height: 26px;
+  height: 28px;
   border-radius: 6px;
   background-color: #121216;
   background-image: linear-gradient(90deg, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
-  background-size: 20% 100%;
+  background-size: 80px 100%;
   border: 1px solid var(--border);
   overflow: hidden;
 }
@@ -731,7 +736,6 @@ input:focus, select:focus {
   position: absolute;
   top: 3px;
   bottom: 3px;
-  min-width: 24px;
   border-radius: 4px;
   font-size: 10px;
   font-weight: 600;
@@ -740,28 +744,42 @@ input:focus, select:focus {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 0 5px;
+  padding: 0 4px;
   white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
-  transition: filter 0.15s, transform 0.12s;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+  transition: filter 0.15s;
 }
 .gantt-bar:hover { filter: brightness(1.18); z-index: 3; }
 
-.gantt-bar.prio-normal { background: linear-gradient(90deg, #2563eb, #3b82f6); }
-.gantt-bar.prio-high { background: linear-gradient(90deg, #9333ea, #c026d3); }
-.gantt-bar.state-running {
+.gantt-bar.prio-normal { background-color: #2563eb; background-image: linear-gradient(90deg, #2563eb, #3b82f6); }
+.gantt-bar.prio-high { background-color: #9333ea; background-image: linear-gradient(90deg, #9333ea, #c026d3); }
+.gantt-bar.state-running.prio-normal {
+  background-color: #1d4ed8;
   background-image: repeating-linear-gradient(
     -45deg,
-    rgba(255, 255, 255, 0.18) 0,
-    rgba(255, 255, 255, 0.18) 6px,
+    rgba(255, 255, 255, 0.22) 0,
+    rgba(255, 255, 255, 0.22) 6px,
+    transparent 6px,
+    transparent 12px
+  );
+}
+.gantt-bar.state-running.prio-high {
+  background-color: #7e22ce;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.24) 0,
+    rgba(255, 255, 255, 0.24) 6px,
     transparent 6px,
     transparent 12px
   );
 }
 .gantt-bar.state-killed {
-  background: linear-gradient(90deg, #e11d48, #f43f5e) !important;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3);
+  background-color: #e11d48 !important;
+  background-image: linear-gradient(90deg, #e11d48, #f43f5e) !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35);
 }
 
 .gantt-axis {

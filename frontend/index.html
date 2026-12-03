@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Parallel Image Studio · 并行图像处理与故障恢复系统</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="bg-grid" aria-hidden="true"></div>
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <rect x="3" y="3" width="7" height="7" rx="1.5" />
           <rect x="14" y="3" width="7" height="7" rx="1.5" />
           <rect x="3" y="14" width="7" height="7" rx="1.5" />
@@ -39,7 +39,7 @@
     <section class="login-card">
       <div class="login-header">
         <div class="login-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
             <rect x="3" y="3" width="8" height="8" rx="2" />
             <rect x="13" y="3" width="8" height="8" rx="2" />
             <rect x="3" y="13" width="8" height="8" rx="2" />
@@ -77,6 +77,9 @@
           <strong>admin</strong>
           <span>系统管理员</span>
         </button>
+      </div>
+      <div style="margin-top:14px;text-align:center;">
+        <button type="button" id="offline-preview-btn" class="btn btn-ghost small full-width">无后端时：进入本地界面预览模式</button>
       </div>
     </section>
   </main>
@@ -131,7 +134,7 @@
             <label class="dropzone" id="dropzone">
               <input type="file" id="image-input" accept="image/*" />
               <div id="dropzone-empty" class="dropzone-empty">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke-linecap="round"/>
                   <polyline points="17 8 12 3 7 8" stroke-linecap="round" stroke-linejoin="round"/>
                   <line x1="12" y1="3" x2="12" y2="15" stroke-linecap="round"/>
@@ -291,6 +294,6 @@
     </main>
   </div>
 
-  <script src="/app.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>

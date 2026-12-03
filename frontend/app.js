@@ -1,6 +1,7 @@
 (() => {
   const state = {
     sessionEpoch: 0,
+    offlinePreview: false,
     token: null,
     username: null,
     role: null,
@@ -244,6 +245,7 @@
 
   function logout() {
     state.sessionEpoch++;
+    state.offlinePreview = false;
     if (state.pollTimer) clearInterval(state.pollTimer);
     state.pollTimer = null;
     state.token = null;
@@ -699,17 +701,30 @@
 
     const now = Date.now();
     const minT = state.ganttOriginMs ?? state.ganttSpans[0].start_ms;
-    let maxT = now;
+    const hasRunning = state.ganttSpans.some((s) => s.end_ms === null);
+    let maxT = minT + 1000;
     state.ganttSpans.forEach((s) => {
-      if (s.end_ms && s.end_ms > maxT) maxT = s.end_ms;
+      const end = s.end_ms ?? (state.offlinePreview ? s.start_ms + 1600 : Math.min(now, s.start_ms + 15000));
+      if (end > maxT) maxT = end;
     });
-    const totalDuration = Math.max(1000, maxT - minT);
+    if (!hasRunning) {
+      maxT = Math.max(minT + 1000, maxT + 200);
+    }
+
+    const totalSec = Math.max(1, (maxT - minT) / 1000);
+    const availPx = Math.max(360, (box.clientWidth || 600) - 144);
+    const pxPerSec = Math.max(availPx / totalSec, 85);
+    const trackWidthPx = Math.round(totalSec * pxPerSec);
 
     const activePids = state.knownPids.filter((pid) =>
       state.ganttSpans.some((s) => s.pid === pid) || !state.deadPids.has(pid)
     );
 
     box.innerHTML = "";
+    const inner = document.createElement("div");
+    inner.className = "gantt-inner";
+    inner.style.width = `${trackWidthPx + 116}px`;
+
     activePids.forEach((pid) => {
       const row = document.createElement("div");
       row.className = "gantt-row";
@@ -722,43 +737,220 @@
 
       const track = document.createElement("div");
       track.className = "gantt-track";
+      track.style.width = `${trackWidthPx}px`;
 
-      state.ganttSpans
+      const spans = state.ganttSpans
         .filter((s) => s.pid === pid)
-        .forEach((s) => {
-          const end = s.end_ms ?? now;
-          const leftPct = Math.max(0, ((s.start_ms - minT) / totalDuration) * 100);
-          const widthPct = Math.max(2.2, ((Math.max(end, s.start_ms + 30) - s.start_ms) / totalDuration) * 100);
+        .sort((a, b) => a.start_ms - b.start_ms);
 
-          const bar = document.createElement("div");
-          bar.className = `gantt-bar prio-${escapeHtml(s.priority)} state-${escapeHtml(s.status)}`;
-          bar.style.left = `${Math.min(97.5, leftPct)}%`;
-          bar.style.width = `${Math.min(100 - leftPct, widthPct)}%`;
-          const star = s.priority === "high" ? "★" : "";
-          const suffix = s.status === "killed" ? " ✕" : "";
+      let prevRight = -1;
+      spans.forEach((s) => {
+        const end = s.end_ms ?? (state.offlinePreview ? s.start_ms + 1600 : Math.min(now, s.start_ms + 15000));
+        let leftPx = Math.max(0, Math.round(((s.start_ms - minT) / 1000) * pxPerSec));
+        if (leftPx < prevRight + 2) leftPx = prevRight + 2;
+        const rawWidth = Math.round(((Math.max(end, s.start_ms + 40) - s.start_ms) / 1000) * pxPerSec) - 2;
+        const widthPx = Math.max(6, Math.min(trackWidthPx - leftPx, rawWidth));
+        if (widthPx <= 0) return;
+        prevRight = leftPx + widthPx;
+
+        const bar = document.createElement("div");
+        bar.className = `gantt-bar prio-${escapeHtml(s.priority)} state-${escapeHtml(s.status)}`;
+        bar.style.left = `${leftPx}px`;
+        bar.style.width = `${widthPx}px`;
+        const star = s.priority === "high" ? "★" : "";
+        const suffix = s.status === "killed" ? " ✕" : "";
+        if (widthPx >= 56) {
           bar.textContent = `J${s.job_id}:T${s.tile_id}${star}${suffix}`;
-          bar.title = `作业 #${s.job_id} 图块 #${s.tile_id} (尝试 #${s.attempt_id}, ${s.priority}, ${s.status})`;
-          bar.addEventListener("click", () => {
-            state.selectedJobId = s.job_id;
-            state.selectedTileId = s.tile_id;
-            refreshAll();
-          });
-          track.appendChild(bar);
+        } else if (widthPx >= 32) {
+          bar.textContent = `T${s.tile_id}${star}`;
+        }
+        bar.title = `作业 #${s.job_id} 图块 #${s.tile_id} (尝试 #${s.attempt_id}, ${s.priority}, ${s.status})`;
+        bar.addEventListener("click", () => {
+          if (state.offlinePreview) return;
+          state.selectedJobId = s.job_id;
+          state.selectedTileId = s.tile_id;
+          refreshAll();
         });
+        track.appendChild(bar);
+      });
 
       row.appendChild(track);
-      box.appendChild(row);
+      inner.appendChild(row);
     });
 
     const axis = document.createElement("div");
     axis.className = "gantt-axis";
     axis.innerHTML = `
       <span>0.0s (${escapeHtml(fmtTime(minT))})</span>
-      <span>${(totalDuration / 2000).toFixed(1)}s</span>
-      <span>${(totalDuration / 1000).toFixed(1)}s</span>
+      <span>${(totalSec / 2).toFixed(1)}s</span>
+      <span>${totalSec.toFixed(1)}s</span>
     `;
-    box.appendChild(axis);
+    inner.appendChild(axis);
+    box.appendChild(inner);
   }
+
+  // ---------- Local Static UI Preview Mode (for file:// inspection without Linux backend) ----------
+  function enterOfflinePreview() {
+    state.sessionEpoch++;
+    state.offlinePreview = true;
+    state.token = "offline-preview";
+    state.username = "admin (预览)";
+    state.role = "admin";
+    resetGanttState();
+    showApp();
+
+    const baseT = Date.now() - 6200;
+    const demo = generateDemoImage();
+    setPreview(demo.dataUrl, `${demo.filename} (${demo.width}×${demo.height})`);
+
+    // KPIs
+    $("worker-count").textContent = "4 忙碌 / 4 总数";
+    $("kpi-workers").textContent = "4 / 4";
+    $("kpi-workers-sub").textContent = "并行计算中";
+    $("kpi-worker-dots").innerHTML = [4101, 4102, 4104, 4105]
+      .map((p) => `<span class="kpi-dot busy" title="PID ${p}"></span>`).join("");
+    $("kpi-queue-total").textContent = "3";
+    $("kpi-queue-sub").textContent = "高优 1 · 普通 2";
+    $("kpi-queue-bar").style.width = "25%";
+    $("kpi-disk-pct").textContent = "15.5%";
+    $("kpi-disk-sub").textContent = "2544 / 16384 块";
+    $("kpi-disk-bar").style.width = "15.5%";
+    $("kpi-cache-rate").textContent = "88.5%";
+    $("kpi-cache-sub").textContent = "1420 / 1605 次 (容量 256 块)";
+    $("kpi-cache-bar").style.width = "88.5%";
+
+    // Jobs list
+    $("jobs-list").innerHTML = `
+      <div class="job-item prio-normal active">
+        <div class="job-top"><span class="job-name">#1 demo_pattern_480x320.bmp</span><span class="tag tag-normal">普通</span></div>
+        <div class="job-sub"><span>user1 · grayscale (4×4)</span><span class="tag tag-running">10/16</span></div>
+        <div class="progress-bar"><div class="progress-fill" style="width:62%"></div></div>
+      </div>
+      <div class="job-item prio-high">
+        <div class="job-top"><span class="job-name">#2 campus_aerial.bmp</span><span class="tag tag-high">★ 高优</span></div>
+        <div class="job-sub"><span>admin · blur (2×2)</span><span class="tag tag-completed">4/4</span></div>
+        <div class="progress-bar"><div class="progress-fill done" style="width:100%"></div></div>
+      </div>
+    `;
+
+    // Canvas tiles (slice grayscale preview from generated demo canvas)
+    $("canvas-title").textContent = "作业 #1 — demo_pattern_480x320.bmp (界面预览)";
+    $("canvas-meta").textContent = "算法: grayscale · 优先级: normal · 480×320px · 进度 10/16";
+    const canvas = $("tile-canvas");
+    canvas.className = `tile-canvas ${state.seamless ? "seamless" : ""}`;
+    canvas.style.gridTemplateColumns = "repeat(4, 1fr)";
+    canvas.innerHTML = "";
+    const srcImg = new Image();
+    srcImg.onload = () => {
+      for (let i = 0; i < 16; i++) {
+        const status = i < 10 ? "completed" : i < 14 ? "running" : "pending";
+        const cell = document.createElement("div");
+        cell.className = `tile-cell status-${status} ${i === 5 ? "selected" : ""}`;
+        cell.style.aspectRatio = "120 / 80";
+        if (status === "completed") {
+          const tc = document.createElement("canvas");
+          tc.width = 120; tc.height = 80;
+          const tctx = tc.getContext("2d");
+          tctx.filter = "grayscale(100%)";
+          tctx.drawImage(srcImg, (i % 4) * 120, Math.floor(i / 4) * 80, 120, 80, 0, 0, 120, 80);
+          const ti = document.createElement("img");
+          ti.src = tc.toDataURL();
+          cell.appendChild(ti);
+        } else {
+          const center = document.createElement("div");
+          center.className = "tile-status-center";
+          const activePreviewPids = [4101, 4102, 4104, 4105];
+          center.textContent = status === "running" ? `PID ${activePreviewPids[i - 10]}` : "等待中";
+          cell.appendChild(center);
+        }
+        const corner = document.createElement("div");
+        corner.className = "tile-corner";
+        corner.innerHTML = `<span class="tile-id-pill">#${i}</span>${i === 5 ? `<span class="retry-pill">重试×1</span>` : ""}`;
+        cell.appendChild(corner);
+        const hoverBar = document.createElement("div");
+        hoverBar.className = "tile-hover-bar";
+        hoverBar.innerHTML = `<span>${status}</span><span>120×80</span>`;
+        cell.appendChild(hoverBar);
+        canvas.appendChild(cell);
+      }
+    };
+    srcImg.src = demo.dataUrl;
+
+    // History stepper for Tile #5
+    $("history-subtitle").textContent = "作业 #1 · 图块 #5 · 共 2 次执行尝试";
+    $("tile-history").innerHTML = `
+      <div class="history-steps">
+        <div class="step-card is-failed">
+          <div class="step-num">1</div>
+          <div>
+            <div><strong>Worker PID 4103</strong> · 耗时 900 ms</div>
+            <div class="step-meta"><span>入队 ${fmtTime(baseT)}</span><span>派发 ${fmtTime(baseT + 100)}</span><span>结束 ${fmtTime(baseT + 1000)}</span></div>
+          </div>
+          <span class="tag tag-failed">failed_killed</span>
+        </div>
+        <div class="step-card is-completed">
+          <div class="step-num">2</div>
+          <div>
+            <div><strong>Worker PID 4105</strong> · 耗时 900 ms</div>
+            <div class="step-meta"><span>入队 ${fmtTime(baseT + 1020)}</span><span>派发 ${fmtTime(baseT + 2700)}</span><span>结束 ${fmtTime(baseT + 3600)}</span></div>
+          </div>
+          <span class="tag tag-completed">completed</span>
+        </div>
+      </div>
+    `;
+
+    // Workers & Queues
+    $("workers-list").innerHTML = [
+      { pid: 4101, t: 10 }, { pid: 4102, t: 11 }, { pid: 4104, t: 12 }, { pid: 4105, t: 13 },
+    ].map((w) => `
+      <div class="worker-row">
+        <div class="worker-info">
+          <span class="worker-dot busy"></span>
+          <div><div class="worker-title">PID ${w.pid}</div><div class="worker-sub">作业 #1 · 图块 #${w.t} (尝试 #1)</div></div>
+        </div>
+        <button class="btn btn-danger small" type="button" disabled>Kill</button>
+      </div>
+    `).join("");
+    $("q-high-count").textContent = "1";
+    $("q-normal-count").textContent = "2";
+    $("q-high-list").innerHTML = `<span class="q-chip high">J3:T0</span>`;
+    $("q-normal-list").innerHTML = `<span class="q-chip">J1:T14</span><span class="q-chip">J1:T15</span>`;
+
+    // Gantt & Events
+    const previewEvents = [
+      { event_id: 1, timestamp_ms: baseT + 100, type: "DISPATCH", job_id: 1, tile_id: 0, attempt_id: 1, worker_pid: 4101, priority: "normal", message: "Worker 4101 picked tile 0 (attempt 1)" },
+      { event_id: 2, timestamp_ms: baseT + 120, type: "DISPATCH", job_id: 1, tile_id: 1, attempt_id: 1, worker_pid: 4102, priority: "normal", message: "Worker 4102 picked tile 1 (attempt 1)" },
+      { event_id: 3, timestamp_ms: baseT + 140, type: "DISPATCH", job_id: 1, tile_id: 5, attempt_id: 1, worker_pid: 4103, priority: "normal", message: "Worker 4103 picked tile 5 (attempt 1)" },
+      { event_id: 4, timestamp_ms: baseT + 160, type: "DISPATCH", job_id: 1, tile_id: 2, attempt_id: 1, worker_pid: 4104, priority: "normal", message: "Worker 4104 picked tile 2 (attempt 1)" },
+      { event_id: 5, timestamp_ms: baseT + 1000, type: "TILE_COMPLETE", job_id: 1, tile_id: 0, attempt_id: 1, worker_pid: 4101, priority: "normal", message: "Completed tile 0" },
+      { event_id: 6, timestamp_ms: baseT + 1020, type: "WORKER_EXIT", job_id: 1, tile_id: 5, attempt_id: 1, worker_pid: 4103, priority: "normal", message: "Worker 4103 exited (SIGKILL)" },
+      { event_id: 7, timestamp_ms: baseT + 1040, type: "REQUEUE", job_id: 1, tile_id: 5, attempt_id: 2, worker_pid: null, priority: "normal", message: "Tile 5 returned to normal queue" },
+      { event_id: 8, timestamp_ms: baseT + 1080, type: "WORKER_SPAWN", job_id: null, tile_id: null, attempt_id: null, worker_pid: 4105, priority: null, message: "Spawned replacement worker 4105" },
+      { event_id: 9, timestamp_ms: baseT + 1150, type: "DISPATCH", job_id: 2, tile_id: 0, attempt_id: 1, worker_pid: 4101, priority: "high", message: "Worker 4101 picked HIGH tile J2:T0" },
+      { event_id: 10, timestamp_ms: baseT + 1180, type: "DISPATCH", job_id: 2, tile_id: 1, attempt_id: 1, worker_pid: 4105, priority: "high", message: "Worker 4105 picked HIGH tile J2:T1" },
+      { event_id: 11, timestamp_ms: baseT + 2050, type: "TILE_COMPLETE", job_id: 2, tile_id: 0, attempt_id: 1, worker_pid: 4101, priority: "high", message: "Completed HIGH tile J2:T0" },
+      { event_id: 12, timestamp_ms: baseT + 2100, type: "TILE_COMPLETE", job_id: 2, tile_id: 1, attempt_id: 1, worker_pid: 4105, priority: "high", message: "Completed HIGH tile J2:T1" },
+      { event_id: 13, timestamp_ms: baseT + 2200, type: "TILE_COMPLETE", job_id: 1, tile_id: 1, attempt_id: 1, worker_pid: 4102, priority: "normal", message: "Completed tile 1" },
+      { event_id: 14, timestamp_ms: baseT + 2300, type: "TILE_COMPLETE", job_id: 1, tile_id: 2, attempt_id: 1, worker_pid: 4104, priority: "normal", message: "Completed tile 2" },
+      { event_id: 15, timestamp_ms: baseT + 2500, type: "DISPATCH", job_id: 1, tile_id: 5, attempt_id: 2, worker_pid: 4105, priority: "normal", message: "Worker 4105 picked retry tile 5 (attempt 2)" },
+      { event_id: 16, timestamp_ms: baseT + 3400, type: "TILE_COMPLETE", job_id: 1, tile_id: 5, attempt_id: 2, worker_pid: 4105, priority: "normal", message: "Completed retry tile 5" },
+      { event_id: 17, timestamp_ms: baseT + 3600, type: "DISPATCH", job_id: 1, tile_id: 10, attempt_id: 1, worker_pid: 4101, priority: "normal", message: "Worker 4101 picked tile 10" },
+      { event_id: 18, timestamp_ms: baseT + 3650, type: "DISPATCH", job_id: 1, tile_id: 11, attempt_id: 1, worker_pid: 4102, priority: "normal", message: "Worker 4102 picked tile 11" },
+      { event_id: 19, timestamp_ms: baseT + 3700, type: "DISPATCH", job_id: 1, tile_id: 12, attempt_id: 1, worker_pid: 4104, priority: "normal", message: "Worker 4104 picked tile 12" },
+      { event_id: 20, timestamp_ms: baseT + 3750, type: "DISPATCH", job_id: 1, tile_id: 13, attempt_id: 1, worker_pid: 4105, priority: "normal", message: "Worker 4105 picked tile 13" },
+    ];
+    $("events-list").innerHTML = "";
+    previewEvents.forEach((ev) => {
+      ingestEventForGantt(ev);
+      const item = document.createElement("div");
+      item.className = `event-item ${ev.type}`;
+      item.innerHTML = `<div class="event-head"><span class="event-type">${ev.type}</span><span class="event-time">${fmtTime(ev.timestamp_ms)}</span></div><div class="event-msg">${escapeHtml(ev.message)}</div>`;
+      $("events-list").prepend(item);
+    });
+    renderGanttTimeline();
+  }
+
+  $("offline-preview-btn").addEventListener("click", enterOfflinePreview);
 
   async function fetchEvents() {
     const res = await apiFetch(`/api/events?since_id=${state.lastEventId}`);
