@@ -3,16 +3,16 @@
 ## 1. Directory Layout
 ```text
 parallel-image-system/
-├── CMakeLists.txt / Makefile
+├── Makefile
 ├── scripts/
-│   ├── setup_ubuntu.sh       # Install g++, make, python3 (if needed)
-│   ├── run_server.sh         # Init/mount disk.img and start server on :8080
-│   └── verify_serial.py      # Serial reference verifier & benchmark script
+│   ├── setup_ubuntu.sh       # Install g++ and make (if needed)
+│   └── run_server.sh         # Build and start server on :8080
 ├── backend/
 │   ├── fs/                   # Self-built inode filesystem (simfs) + LRU block cache
 │   ├── img/                  # 24-bit BMP parser/writer + grayscale/invert/blur
-│   ├── worker/               # Worker process binary / entry (IPC via pipe/unix socket)
+│   ├── worker/               # Worker process binary / entry (IPC via unix socket)
 │   ├── server/               # HTTP/1.1 server, auth, scheduler, fault recovery
+│   ├── tools/                # C++17 verify_serial, bench_schedule, e2e_test
 │   └── main.cpp
 ├── frontend/                 # Static web UI served by C++ server at /
 │   ├── index.html

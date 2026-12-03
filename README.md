@@ -4,14 +4,14 @@ OS Course Project (2026 Fall).
 
 ## 在 Ubuntu 启动
 
-从仓库根目录运行。已有 g++、make 和 Python 3 时可直接运行启动脚本。
+从仓库根目录运行。已有 g++ 和 make 时可直接运行启动脚本。
 
 ```sh
 bash scripts/setup_ubuntu.sh
 bash scripts/run_server.sh
 ```
 
-`make` 生成 `build/server` 和 `build/fs_bench`。启动脚本透传参数，例如 `bash scripts/run_server.sh --disk disk.img --bind 127.0.0.1 --workers 4 --port 8080 --cache-capacity 256`（如需从宿主机访问虚拟机，可加 `--bind 0.0.0.0`）。默认值与该示例相同，工作进程数至少为 4，缓存容量单位是块，设为 0 可关闭缓存。服务将当前工作目录中的 `frontend/` 托管到根路径。浏览器打开 `http://localhost:8080/`，管理员为 `admin / admin123`，普通用户为 `user1 / 123456` 和 `user2 / 123456`。API 以 [接口文档](docs/INTERFACE.md) 为准。集群详情仅管理员可见，普通用户的事件流按作业所有者过滤。
+`make` 生成 `build/server`、`build/fs_bench`、`build/verify_serial`、`build/bench_schedule` 和 `build/e2e_test`。启动脚本透传参数，例如 `bash scripts/run_server.sh --disk disk.img --bind 127.0.0.1 --workers 4 --port 8080 --cache-capacity 256`（如需从宿主机访问虚拟机，可加 `--bind 0.0.0.0`）。默认值与该示例相同，工作进程数至少为 4，缓存容量单位是块，设为 0 可关闭缓存。服务将当前工作目录中的 `frontend/` 托管到根路径。浏览器打开 `http://localhost:8080/`，管理员为 `admin / admin123`，普通用户为 `user1 / 123456` 和 `user2 / 123456`。API 以 [接口文档](docs/INTERFACE.md) 为准。集群详情仅管理员可见，普通用户的事件流按作业所有者过滤。
 
 ## 磁盘与恢复
 
@@ -30,12 +30,13 @@ bash scripts/run_server.sh
 ## 验证与课堂演示
 
 ```sh
-python3 scripts/e2e_test.py
-python3 scripts/verify_serial.py input.bmp output.bmp --operation blur
+make all
+./build/e2e_test
+./build/verify_serial input.bmp output.bmp --operation blur
 ./build/fs_bench
-python3 scripts/bench_schedule.py --workers 4
+./build/bench_schedule --workers 4
 ```
 
-校验脚本的两个参数分别为上传的原图和导出的结果。退出码 0 表示逐像素一致，1 表示尺寸或像素不同，2 表示输入错误。可将操作换为 `grayscale` 或 `invert`。缓存基准每轮使用同一块访问序列和独立冷缓存。调度基准使用相同的模拟到达时间和图块耗时，高优先级等待时间从提交计到首次派发，普通作业周转时间从提交计到最后一块完成。
+串行校验工具的两个文件参数分别为上传的原图和导出的结果。退出码 0 表示逐像素一致，1 表示尺寸或像素不同，2 表示输入错误。可将操作换为 `grayscale` 或 `invert`。缓存基准每轮使用同一块访问序列和独立冷缓存。调度基准使用相同的模拟到达时间和图块耗时，高优先级等待时间从提交计到首次派发，普通作业周转时间从提交计到最后一块完成。
 
 在界面提交带 `demo_delay_ms` 的普通作业，等工作进程各自取到图块后提交高优先级作业。在管理员界面观察下一空闲进程优先领取高优先级图块。通过管理按钮或终端 `kill -9 <工作进程PID>` 终止忙碌进程，查看该块历史中的 `failed_killed` 和后继尝试，核对完成数及最终像素。用 Ctrl+C 停服，再以同一镜像启动，重新登录后可查看作业并再次导出结果。
