@@ -3,190 +3,293 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>并行图像处理与故障恢复系统</title>
+  <title>Parallel Image Studio · 并行图像处理与故障恢复系统</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <div class="bg-grid" aria-hidden="true"></div>
+
   <header class="topbar">
     <div class="brand">
-      <span class="brand-dot"></span>
-      <span>并行图像处理与故障恢复系统</span>
-      <span class="subtitle">OS Course Project · C++17 / SimFS / Multi-Process</span>
+      <div class="brand-logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="3" width="7" height="7" rx="1.5" />
+          <rect x="14" y="3" width="7" height="7" rx="1.5" />
+          <rect x="3" y="14" width="7" height="7" rx="1.5" />
+          <rect x="14" y="14" width="7" height="7" rx="1.5" stroke-dasharray="2 2" />
+        </svg>
+      </div>
+      <div class="brand-text">
+        <span class="brand-title">Parallel Image Studio</span>
+        <span class="brand-sub">Linux C++17 · SimFS · 多进程调度与故障恢复</span>
+      </div>
     </div>
     <div id="user-bar" class="user-bar hidden">
-      <span id="user-badge" class="badge"></span>
-      <button id="logout-btn" class="btn btn-ghost">退出登录</button>
+      <div class="live-pill">
+        <span class="pulse-dot"></span>
+        <span>实时同步</span>
+      </div>
+      <span id="user-badge" class="user-pill"></span>
+      <button id="logout-btn" class="btn btn-ghost small">退出登录</button>
     </div>
   </header>
 
   <!-- 登录界面 -->
   <main id="login-view" class="login-wrap">
-    <section class="card login-card">
-      <h1>系统登录</h1>
-      <p class="muted">支持多客户端并发访问，请选择或输入演示账号</p>
-      <form id="login-form">
-        <label>用户名
-          <input type="text" id="login-username" required placeholder="user1 / user2 / admin" />
-        </label>
-        <label>密码
-          <input type="password" id="login-password" required placeholder="123456 / admin123" />
-        </label>
+    <section class="login-card">
+      <div class="login-header">
+        <div class="login-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="3" y="3" width="8" height="8" rx="2" />
+            <rect x="13" y="3" width="8" height="8" rx="2" />
+            <rect x="3" y="13" width="8" height="8" rx="2" />
+            <path d="M13 17h8M17 13v8" stroke-linecap="round" />
+          </svg>
+        </div>
+        <h1>欢迎登录系统</h1>
+        <p class="muted">多客户端并发图像处理 · 非抢占优先级调度 · 故障自动重派</p>
+      </div>
+
+      <form id="login-form" class="login-form">
+        <div class="field">
+          <label for="login-username">用户名</label>
+          <input type="text" id="login-username" required placeholder="输入 user1 / user2 / admin" autocomplete="username" />
+        </div>
+        <div class="field">
+          <label for="login-password">密码</label>
+          <input type="password" id="login-password" required placeholder="输入密码" autocomplete="current-password" />
+        </div>
         <div id="login-error" class="error-msg hidden"></div>
-        <button type="submit" class="btn btn-primary full-width">登录</button>
+        <button type="submit" class="btn btn-primary full-width btn-lg">进入工作台</button>
       </form>
-      <div class="quick-accounts">
-        <span class="muted">快捷填充：</span>
-        <button type="button" class="btn btn-chip" data-u="user1" data-p="123456">普通用户 user1</button>
-        <button type="button" class="btn btn-chip" data-u="user2" data-p="123456">普通用户 user2</button>
-        <button type="button" class="btn btn-chip" data-u="admin" data-p="admin123">管理员 admin</button>
+
+      <div class="divider"><span>快捷填充演示账号</span></div>
+      <div class="quick-grid">
+        <button type="button" class="role-card btn-chip" data-u="user1" data-p="123456">
+          <strong>user1</strong>
+          <span>普通用户</span>
+        </button>
+        <button type="button" class="role-card btn-chip" data-u="user2" data-p="123456">
+          <strong>user2</strong>
+          <span>普通用户</span>
+        </button>
+        <button type="button" class="role-card role-admin btn-chip" data-u="admin" data-p="admin123">
+          <strong>admin</strong>
+          <span>系统管理员</span>
+        </button>
       </div>
     </section>
   </main>
 
   <!-- 主工作台 -->
-  <main id="app-view" class="workspace hidden">
-    <!-- 左栏：提交作业 + 作业列表 -->
-    <aside class="sidebar">
-      <section class="card">
-        <div class="card-head">
-          <h2>提交图像处理作业</h2>
-          <button type="button" id="gen-demo-btn" class="btn btn-chip" title="自动生成一张 480×320 彩色测试图用于演示">生成演示彩图</button>
+  <div id="app-view" class="app-shell hidden">
+    <!-- 顶部 KPI 遥测条 (管理员显示完整 4 卡) -->
+    <section id="kpi-strip" class="kpi-strip hidden">
+      <div class="kpi-card">
+        <div class="kpi-label">工作进程池</div>
+        <div class="kpi-value-row">
+          <span id="kpi-workers" class="kpi-value">0</span>
+          <span id="kpi-workers-sub" class="kpi-sub">活跃进程</span>
         </div>
-        <form id="job-form">
-          <label>选择图像 (PNG / JPG / BMP，保持原分辨率)
-            <input type="file" id="image-input" accept="image/*" />
-          </label>
-          <div id="preview-info" class="muted small"></div>
-          <div class="row-2">
-            <label>处理操作
-              <select id="op-select">
-                <option value="grayscale">灰度化 (Grayscale)</option>
-                <option value="invert">反色 (Invert)</option>
-                <option value="blur">均值模糊 (3×3 Blur)</option>
-              </select>
-            </label>
-            <label>优先级
-              <select id="priority-select">
-                <option value="normal">普通 (Normal)</option>
-                <option value="high">高优先级 (High)</option>
-              </select>
-            </label>
-          </div>
-          <div class="row-2">
-            <label>分块网格
-              <select id="grid-select">
-                <option value="1x1">1 × 1 (1 块)</option>
-                <option value="2x2">2 × 2 (4 块)</option>
-                <option value="2x4">2 × 4 (8 块)</option>
-                <option value="3x4">3 × 4 (12 块)</option>
-                <option value="4x4" selected>4 × 4 (16 块)</option>
-                <option value="6x6">6 × 6 (36 块)</option>
-              </select>
-            </label>
-            <label>演示延时 (ms，0=性能模式)
-              <input type="number" id="delay-input" value="800" min="0" max="10000" step="100" />
-            </label>
-          </div>
-          <div id="submit-error" class="error-msg hidden"></div>
-          <button type="submit" class="btn btn-primary full-width">提交作业</button>
-        </form>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <h2>作业列表</h2>
-          <button id="refresh-jobs-btn" class="btn btn-ghost small">刷新</button>
+        <div id="kpi-worker-dots" class="kpi-dots"></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">就绪队列深度</div>
+        <div class="kpi-value-row">
+          <span id="kpi-queue-total" class="kpi-value">0</span>
+          <span id="kpi-queue-sub" class="kpi-sub">高优 0 · 普通 0</span>
         </div>
-        <div id="jobs-list" class="jobs-list"></div>
-      </section>
-    </aside>
-
-    <!-- 中栏：图像处理画布 + 进程并行时间线甘特图 + 单块执行历史 -->
-    <section class="center-col">
-      <section class="card">
-        <div class="card-head">
-          <div>
-            <h2 id="canvas-title">图像处理画布</h2>
-            <p id="canvas-meta" class="muted small">请在左侧选择或提交一个作业</p>
-          </div>
-          <div class="legend">
-            <span class="leg-item"><i class="dot pending"></i>等待</span>
-            <span class="leg-item"><i class="dot running"></i>计算中</span>
-            <span class="leg-item"><i class="dot completed"></i>已完成</span>
-            <span class="leg-item"><i class="dot retried"></i>发生过重试</span>
-            <button id="download-btn" class="btn btn-primary small hidden">下载完整结果</button>
-          </div>
+        <div class="kpi-bar"><div id="kpi-queue-bar" class="kpi-bar-fill violet" style="width:0%"></div></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">SimFS 磁盘占用</div>
+        <div class="kpi-value-row">
+          <span id="kpi-disk-pct" class="kpi-value">0%</span>
+          <span id="kpi-disk-sub" class="kpi-sub">0 / 0 块</span>
         </div>
-        <div id="tile-canvas" class="tile-canvas empty-state">
-          暂无选中作业
+        <div class="kpi-bar"><div id="kpi-disk-bar" class="kpi-bar-fill cyan" style="width:0%"></div></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">LRU 块缓存命中率</div>
+        <div class="kpi-value-row">
+          <span id="kpi-cache-rate" class="kpi-value">-</span>
+          <span id="kpi-cache-sub" class="kpi-sub">0 / 0 次访问</span>
         </div>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <div>
-            <h2>进程并行时间线 (Worker PID 甘特图)</h2>
-            <p class="muted small">实时展示并行计算、高优先级插队与故障中断重派；点击任意色块可联动查看单块历史</p>
-          </div>
-          <div class="legend">
-            <span class="leg-item"><i class="dot gantt-normal"></i>普通</span>
-            <span class="leg-item"><i class="dot gantt-high"></i>高优 ★</span>
-            <span class="leg-item"><i class="dot gantt-killed"></i>被杀中断</span>
-            <button id="clear-timeline-btn" class="btn btn-ghost small">清空时间线</button>
-          </div>
-        </div>
-        <div id="gantt-timeline" class="gantt-box muted small">
-          等待调度事件...
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <h2>单块执行历史追溯</h2>
-          <span id="history-subtitle" class="muted small">点击上方画布或时间线中的任意图块查看</span>
-        </div>
-        <div id="tile-history" class="history-box muted">
-          未选择图块
-        </div>
-      </section>
+        <div class="kpi-bar"><div id="kpi-cache-bar" class="kpi-bar-fill emerald" style="width:0%"></div></div>
+      </div>
     </section>
 
-    <!-- 右栏：管理员控制 + 调度队列 + 文件系统 + 事件流 -->
-    <aside id="right-col" class="right-col">
-      <section id="admin-workers-card" class="card hidden">
-        <div class="card-head">
-          <h2>工作进程池 (管理员故障注入)</h2>
-          <span id="worker-count" class="badge">0 个进程</span>
-        </div>
-        <div id="workers-list" class="workers-list"></div>
+    <main class="workspace">
+      <!-- 左栏：提交作业 + 作业列表 -->
+      <aside class="sidebar">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>新建处理作业</h2>
+            <button type="button" id="gen-demo-btn" class="btn btn-accent small" title="生成 480×320 高对比度测试彩图">✦ 生成演示彩图</button>
+          </div>
+          <form id="job-form">
+            <label class="dropzone" id="dropzone">
+              <input type="file" id="image-input" accept="image/*" />
+              <div id="dropzone-empty" class="dropzone-empty">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke-linecap="round"/>
+                  <polyline points="17 8 12 3 7 8" stroke-linecap="round" stroke-linejoin="round"/>
+                  <line x1="12" y1="3" x2="12" y2="15" stroke-linecap="round"/>
+                </svg>
+                <span>点击选择图片 (PNG / JPG / BMP)</span>
+                <small>保持原始分辨率，支持逐像素校验</small>
+              </div>
+              <div id="dropzone-preview" class="dropzone-preview hidden">
+                <img id="preview-thumb" alt="原图预览" />
+                <div id="preview-info" class="preview-meta"></div>
+              </div>
+            </label>
+
+            <div class="field">
+              <label>图像处理算法</label>
+              <div class="segmented" id="op-group">
+                <button type="button" class="seg-btn active" data-val="grayscale">灰度化</button>
+                <button type="button" class="seg-btn" data-val="invert">反色</button>
+                <button type="button" class="seg-btn" data-val="blur">3×3 模糊</button>
+              </div>
+              <input type="hidden" id="op-select" value="grayscale" />
+            </div>
+
+            <div class="field">
+              <label>调度优先级</label>
+              <div class="segmented" id="prio-group">
+                <button type="button" class="seg-btn active" data-val="normal">普通 (Normal)</button>
+                <button type="button" class="seg-btn seg-high" data-val="high">★ 高优 (High)</button>
+              </div>
+              <input type="hidden" id="priority-select" value="normal" />
+            </div>
+
+            <div class="row-2">
+              <div class="field">
+                <label for="grid-select">分块网格</label>
+                <select id="grid-select">
+                  <option value="1x1">1 × 1 (1 块)</option>
+                  <option value="2x2">2 × 2 (4 块)</option>
+                  <option value="2x4">2 × 4 (8 块)</option>
+                  <option value="3x4">3 × 4 (12 块)</option>
+                  <option value="4x4" selected>4 × 4 (16 块)</option>
+                  <option value="6x6">6 × 6 (36 块)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="delay-input">演示延时 (ms)</label>
+                <input type="number" id="delay-input" value="800" min="0" max="10000" step="100" />
+              </div>
+            </div>
+
+            <div id="submit-error" class="error-msg hidden"></div>
+            <button type="submit" class="btn btn-primary full-width">提交并行作业</button>
+          </form>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>作业队列</h2>
+            <button id="refresh-jobs-btn" class="btn btn-ghost small">刷新</button>
+          </div>
+          <div id="jobs-list" class="jobs-list"></div>
+        </section>
+      </aside>
+
+      <!-- 中栏：图像处理画布 + 进程并行甘特图 + 单块执行历史 -->
+      <section class="center-col">
+        <section class="panel hero-panel">
+          <div class="panel-head">
+            <div>
+              <h2 id="canvas-title">图像处理画布</h2>
+              <p id="canvas-meta" class="muted small">请在左侧选择或提交一个作业</p>
+            </div>
+            <div class="canvas-tools">
+              <div class="legend">
+                <span class="leg-item"><i class="dot pending"></i>等待</span>
+                <span class="leg-item"><i class="dot running"></i>计算中</span>
+                <span class="leg-item"><i class="dot completed"></i>已完成</span>
+                <span class="leg-item"><i class="dot retried"></i>重试</span>
+              </div>
+              <button type="button" id="toggle-seamless-btn" class="btn btn-ghost small" title="切换网格线与无缝拼接视图">无缝预览</button>
+              <button id="download-btn" class="btn btn-primary small hidden">↓ 导出 BMP</button>
+            </div>
+          </div>
+          <div class="canvas-stage">
+            <div id="tile-canvas" class="tile-canvas empty-state">
+              <div class="empty-hint">
+                <span>尚未选中作业</span>
+                <small>点击左侧“生成演示彩图”并提交，即可实时观察多进程并行分块渲染</small>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>进程并行时间线 <span class="badge-subtle">Worker PID Gantt</span></h2>
+              <p class="muted small">直观展示并行计算、高优插队与故障重派；点击任意任务条可追溯单块历史</p>
+            </div>
+            <div class="canvas-tools">
+              <div class="legend">
+                <span class="leg-item"><i class="dot gantt-normal"></i>普通</span>
+                <span class="leg-item"><i class="dot gantt-high"></i>高优 ★</span>
+                <span class="leg-item"><i class="dot gantt-killed"></i>被杀中断</span>
+              </div>
+              <button id="clear-timeline-btn" class="btn btn-ghost small">清空</button>
+            </div>
+          </div>
+          <div id="gantt-timeline" class="gantt-box muted small">
+            等待调度事件...
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>单块执行历史追溯</h2>
+            <span id="history-subtitle" class="muted small">点击画布图块或时间线任务条查看</span>
+          </div>
+          <div id="tile-history" class="history-box muted small">
+            未选择图块
+          </div>
+        </section>
       </section>
 
-      <section id="admin-queue-card" class="card hidden">
-        <h2>就绪队列 (非抢占式优先级)</h2>
-        <div class="queue-group">
-          <div class="queue-label high">高优先级队列 <span id="q-high-count">(0)</span></div>
-          <div id="q-high-list" class="queue-chips"></div>
-        </div>
-        <div class="queue-group">
-          <div class="queue-label normal">普通优先级队列 <span id="q-normal-count">(0)</span></div>
-          <div id="q-normal-list" class="queue-chips"></div>
-        </div>
-      </section>
+      <!-- 右栏：工作进程控制 + 就绪队列 + 实时事件流 -->
+      <aside id="right-col" class="right-col">
+        <section id="admin-workers-card" class="panel hidden">
+          <div class="panel-head">
+            <h2>工作进程控制</h2>
+            <span id="worker-count" class="badge-subtle">0 个进程</span>
+          </div>
+          <div id="workers-list" class="workers-list"></div>
+        </section>
 
-      <section id="admin-fs-card" class="card hidden">
-        <h2>自建文件系统 (SimFS + LRU 缓存)</h2>
-        <div id="fs-stats" class="fs-stats muted small">等待数据...</div>
-      </section>
+        <section id="admin-queue-card" class="panel hidden">
+          <div class="panel-head">
+            <h2>非抢占式就绪队列</h2>
+          </div>
+          <div class="queue-group">
+            <div class="queue-label high"><span>★ 高优先级队列</span><span id="q-high-count">0</span></div>
+            <div id="q-high-list" class="queue-chips"></div>
+          </div>
+          <div class="queue-group">
+            <div class="queue-label normal"><span>普通优先级队列</span><span id="q-normal-count">0</span></div>
+            <div id="q-normal-list" class="queue-chips"></div>
+          </div>
+        </section>
 
-      <section class="card">
-        <div class="card-head">
-          <h2 id="events-title">调度与故障事件流</h2>
-          <button id="clear-events-btn" class="btn btn-ghost small">清屏</button>
-        </div>
-        <div id="events-list" class="events-list"></div>
-      </section>
-    </aside>
-  </main>
+        <section class="panel events-panel">
+          <div class="panel-head">
+            <h2 id="events-title">调度与故障事件流</h2>
+            <button id="clear-events-btn" class="btn btn-ghost small">清屏</button>
+          </div>
+          <div id="events-list" class="events-list"></div>
+        </section>
+      </aside>
+    </main>
+  </div>
 
   <script src="/app.js"></script>
 </body>

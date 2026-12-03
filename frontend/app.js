@@ -8,8 +8,9 @@
     selectedTileId: null,
     lastEventId: 0,
     pollTimer: null,
+    seamless: false,
     tileImageCache: new Map(), // `${jobId}:${tileId}` -> objectURL
-    generatedDemo: null,       // { filename, base64, width, height }
+    generatedDemo: null,       // { filename, base64, dataUrl, width, height }
     ganttSpans: [],            // { pid, job_id, tile_id, attempt_id, priority, start_ms, end_ms, status }
     deadPids: new Set(),
     knownPids: [],
@@ -28,12 +29,26 @@
       .replace(/'/g, "&#39;");
   }
 
+  function setPreview(dataUrl, metaText) {
+    if (dataUrl) {
+      $("dropzone-empty").classList.add("hidden");
+      $("dropzone-preview").classList.remove("hidden");
+      $("preview-thumb").src = dataUrl;
+      $("preview-info").textContent = metaText;
+    } else {
+      $("dropzone-empty").classList.remove("hidden");
+      $("dropzone-preview").classList.add("hidden");
+      $("preview-thumb").removeAttribute("src");
+      $("preview-info").textContent = "";
+    }
+  }
+
   function resetGanttState() {
     state.ganttSpans = [];
     state.deadPids.clear();
     state.knownPids = [];
     state.ganttOriginMs = null;
-    $("gantt-timeline").innerHTML = "等待调度事件...";
+    $("gantt-timeline").innerHTML = `<span class="muted small">等待调度事件...</span>`;
   }
 
   function resetWorkspaceView() {
@@ -44,8 +59,8 @@
     const canvas = $("tile-canvas");
     canvas.className = "tile-canvas empty-state";
     canvas.style.gridTemplateColumns = "";
-    canvas.textContent = "暂无选中作业";
-    $("history-subtitle").textContent = "点击上方画布或时间线中的任意图块查看";
+    canvas.innerHTML = `<div class="empty-hint"><span>尚未选中作业</span><small>点击左侧“生成演示彩图”并提交，即可实时观察多进程并行分块渲染</small></div>`;
+    $("history-subtitle").textContent = "点击画布图块或时间线任务条查看";
     $("tile-history").innerHTML = "未选择图块";
   }
 
@@ -89,13 +104,11 @@
     const view = new DataView(buf);
     const bytes = new Uint8Array(buf);
 
-    // BMP File Header (14 bytes)
-    view.setUint8(0, 0x42); // 'B'
-    view.setUint8(1, 0x4d); // 'M'
+    view.setUint8(0, 0x42);
+    view.setUint8(1, 0x4d);
     view.setUint32(2, fileSize, true);
     view.setUint32(10, 54, true);
 
-    // DIB Header BITMAPINFOHEADER (40 bytes)
     view.setUint32(14, 40, true);
     view.setInt32(18, w, true);
     view.setInt32(22, h, true);
@@ -110,9 +123,9 @@
       for (let x = 0; x < w; x++) {
         const srcIdx = (srcY * w + x) * 4;
         const dstIdx = rowOffset + x * 3;
-        bytes[dstIdx] = rgba[srcIdx + 2];     // B
-        bytes[dstIdx + 1] = rgba[srcIdx + 1]; // G
-        bytes[dstIdx + 2] = rgba[srcIdx];     // R
+        bytes[dstIdx] = rgba[srcIdx + 2];
+        bytes[dstIdx + 1] = rgba[srcIdx + 1];
+        bytes[dstIdx + 2] = rgba[srcIdx];
       }
     }
 
@@ -124,7 +137,6 @@
     return { base64: btoa(binary), width: w, height: h };
   }
 
-  // 将任意浏览器支持的图片编码为 24-bit 无压缩 BMP，保持原始分辨率
   async function fileToBmp24Base64(file) {
     const img = await new Promise((resolve, reject) => {
       const url = URL.createObjectURL(file);
@@ -147,7 +159,6 @@
     return canvasToBmp24Base64(canvas);
   }
 
-  // 生成内置演示彩图 (480×320)，方便答辩现场一键测试灰度化/反色/模糊
   function generateDemoImage() {
     const w = 480;
     const h = 320;
@@ -163,7 +174,6 @@
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
-    // 高对比度几何图形，便于肉眼验证分块拼接与模糊边界
     ctx.fillStyle = "#ef4444";
     ctx.beginPath();
     ctx.arc(140, 160, 75, 0, Math.PI * 2);
@@ -182,8 +192,35 @@
     ctx.strokeRect(18, 18, w - 36, h - 36);
 
     const { base64 } = canvasToBmp24Base64(canvas);
-    return { filename: "demo_pattern_480x320.bmp", base64, width: w, height: h };
+    return {
+      filename: "demo_pattern_480x320.bmp",
+      base64,
+      dataUrl: canvas.toDataURL("image/png"),
+      width: w,
+      height: h,
+    };
   }
+
+  // ---------- Segmented Controls & Seamless Toggle ----------
+  function bindSegmented(groupId, inputId) {
+    const group = $(groupId);
+    const input = $(inputId);
+    group.querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        group.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        input.value = btn.dataset.val;
+      });
+    });
+  }
+  bindSegmented("op-group", "op-select");
+  bindSegmented("prio-group", "priority-select");
+
+  $("toggle-seamless-btn").addEventListener("click", () => {
+    state.seamless = !state.seamless;
+    $("toggle-seamless-btn").classList.toggle("active-toggle", state.seamless);
+    $("tile-canvas").classList.toggle("seamless", state.seamless);
+  });
 
   // ---------- Auth ----------
   function showLogin() {
@@ -196,12 +233,12 @@
     $("login-view").classList.add("hidden");
     $("app-view").classList.remove("hidden");
     $("user-bar").classList.remove("hidden");
-    $("user-badge").textContent = `${state.username} (${state.role === "admin" ? "管理员" : "普通用户"})`;
+    $("user-badge").textContent = `${state.username} · ${state.role === "admin" ? "管理员" : "普通用户"}`;
 
     const isAdmin = state.role === "admin";
+    $("kpi-strip").classList.toggle("hidden", !isAdmin);
     $("admin-workers-card").classList.toggle("hidden", !isAdmin);
     $("admin-queue-card").classList.toggle("hidden", !isAdmin);
-    $("admin-fs-card").classList.toggle("hidden", !isAdmin);
     $("events-title").textContent = isAdmin ? "调度与故障事件流 (全局)" : "我的作业事件流";
   }
 
@@ -218,15 +255,15 @@
     state.generatedDemo = null;
     state.tileImageCache.forEach((url) => URL.revokeObjectURL(url));
     state.tileImageCache.clear();
+    setPreview(null, "");
+    $("image-input").value = "";
     resetWorkspaceView();
     resetGanttState();
-    $("preview-info").textContent = "";
     $("workers-list").innerHTML = "";
-    $("q-high-count").textContent = "(0)";
-    $("q-normal-count").textContent = "(0)";
+    $("q-high-count").textContent = "0";
+    $("q-normal-count").textContent = "0";
     $("q-high-list").innerHTML = "";
     $("q-normal-list").innerHTML = "";
-    $("fs-stats").textContent = "等待数据...";
     $("events-list").innerHTML = "";
     showLogin();
   }
@@ -250,9 +287,7 @@
         body: JSON.stringify({ username, password }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "登录失败");
-      }
+      if (!res.ok) throw new Error(data.error || "登录失败");
       state.sessionEpoch++;
       state.token = data.token;
       state.username = data.username;
@@ -275,17 +310,21 @@
   $("gen-demo-btn").addEventListener("click", () => {
     state.generatedDemo = generateDemoImage();
     $("image-input").value = "";
-    $("preview-info").textContent =
-      `已生成内置演示图：${state.generatedDemo.filename} (${state.generatedDemo.width}×${state.generatedDemo.height})`;
+    setPreview(
+      state.generatedDemo.dataUrl,
+      `${state.generatedDemo.filename} (${state.generatedDemo.width}×${state.generatedDemo.height})`
+    );
   });
 
   $("image-input").addEventListener("change", () => {
     const f = $("image-input").files[0];
     if (f) {
       state.generatedDemo = null;
-      $("preview-info").textContent = `已选文件：${f.name} (${(f.size / 1024).toFixed(1)} KB)`;
+      const reader = new FileReader();
+      reader.onload = () => setPreview(reader.result, `${f.name} (${(f.size / 1024).toFixed(1)} KB)`);
+      reader.readAsDataURL(f);
     } else if (!state.generatedDemo) {
-      $("preview-info").textContent = "";
+      setPreview(null, "");
     }
   });
 
@@ -339,9 +378,7 @@
   });
 
   $("refresh-jobs-btn").addEventListener("click", () => refreshAll());
-  $("clear-events-btn").addEventListener("click", () => {
-    $("events-list").innerHTML = "";
-  });
+  $("clear-events-btn").addEventListener("click", () => { $("events-list").innerHTML = ""; });
   $("clear-timeline-btn").addEventListener("click", resetGanttState);
 
   $("download-btn").addEventListener("click", async () => {
@@ -403,12 +440,12 @@
     list.innerHTML = "";
     jobs.forEach((job) => {
       const div = document.createElement("div");
-      div.className = `job-item ${job.job_id === state.selectedJobId ? "active" : ""}`;
+      div.className = `job-item prio-${escapeHtml(job.priority)} ${job.job_id === state.selectedJobId ? "active" : ""}`;
       const pct = job.total_tiles > 0 ? Math.round((job.completed_tiles / job.total_tiles) * 100) : 0;
       div.innerHTML = `
         <div class="job-top">
-          <span>#${escapeHtml(job.job_id)} ${escapeHtml(job.filename)}</span>
-          <span class="tag tag-${escapeHtml(job.priority)}">${job.priority === "high" ? "高优" : "普通"}</span>
+          <span class="job-name">#${escapeHtml(job.job_id)} ${escapeHtml(job.filename)}</span>
+          <span class="tag tag-${escapeHtml(job.priority)}">${job.priority === "high" ? "★ 高优" : "普通"}</span>
         </div>
         <div class="job-sub">
           <span>${escapeHtml(job.owner)} · ${escapeHtml(job.operation)} (${escapeHtml(job.tile_rows)}×${escapeHtml(job.tile_cols)})</span>
@@ -448,16 +485,12 @@
 
     $("canvas-title").textContent = `作业 #${job.job_id} — ${job.filename}`;
     $("canvas-meta").textContent =
-      `操作: ${job.operation} | 优先级: ${job.priority} | 尺寸: ${job.width}×${job.height} | 进度: ${job.completed_tiles}/${job.total_tiles}`;
+      `算法: ${job.operation} · 优先级: ${job.priority} · ${job.width}×${job.height}px · 进度 ${job.completed_tiles}/${job.total_tiles}`;
 
-    if (job.status === "completed") {
-      $("download-btn").classList.remove("hidden");
-    } else {
-      $("download-btn").classList.add("hidden");
-    }
+    $("download-btn").classList.toggle("hidden", job.status !== "completed");
 
     const canvas = $("tile-canvas");
-    canvas.className = "tile-canvas";
+    canvas.className = `tile-canvas ${state.seamless ? "seamless" : ""}`;
     canvas.style.gridTemplateColumns = `repeat(${job.tile_cols}, 1fr)`;
     canvas.innerHTML = "";
 
@@ -474,23 +507,25 @@
           if (url) img.src = url;
         });
         cell.appendChild(img);
+      } else {
+        const center = document.createElement("div");
+        center.className = "tile-status-center";
+        center.textContent = tile.status === "running" && tile.current_pid
+          ? `PID ${tile.current_pid}`
+          : "等待中";
+        cell.appendChild(center);
       }
 
-      const overlay = document.createElement("div");
-      overlay.className = "tile-overlay";
-      const pidText = tile.status === "running" && tile.current_pid ? `PID ${tile.current_pid}` : tile.status;
+      const corner = document.createElement("div");
+      corner.className = "tile-corner";
       const retryBadge = tile.retry_count > 0 ? `<span class="retry-pill">重试×${escapeHtml(tile.retry_count)}</span>` : "";
-      overlay.innerHTML = `
-        <div class="tile-top">
-          <span>#${escapeHtml(tile.tile_id)}</span>
-          ${retryBadge}
-        </div>
-        <div class="tile-bot">
-          <span>${escapeHtml(pidText)}</span>
-          <span>${escapeHtml(tile.w)}×${escapeHtml(tile.h)}</span>
-        </div>
-      `;
-      cell.appendChild(overlay);
+      corner.innerHTML = `<span class="tile-id-pill">#${escapeHtml(tile.tile_id)}</span>${retryBadge}`;
+      cell.appendChild(corner);
+
+      const hoverBar = document.createElement("div");
+      hoverBar.className = "tile-hover-bar";
+      hoverBar.innerHTML = `<span>${escapeHtml(tile.status)}</span><span>${escapeHtml(tile.w)}×${escapeHtml(tile.h)}</span>`;
+      cell.appendChild(hoverBar);
 
       cell.addEventListener("click", () => {
         state.selectedTileId = tile.tile_id;
@@ -505,32 +540,35 @@
     const res = await apiFetch(`/api/jobs/${jobId}/tiles/${tileId}/history`);
     if (!res.ok) return;
     const data = await res.json();
-    $("history-subtitle").textContent = `作业 #${jobId} · 图块 #${tileId} (共 ${data.attempts.length} 次尝试)`;
+    const attempts = data.attempts || [];
+    $("history-subtitle").textContent = `作业 #${jobId} · 图块 #${tileId} · 共 ${attempts.length} 次执行尝试`;
     const box = $("tile-history");
-    if (!data.attempts || data.attempts.length === 0) {
+    if (attempts.length === 0) {
       box.innerHTML = `<div class="muted small">该图块尚未被派发</div>`;
       return;
     }
 
-    const rows = data.attempts.map((a) => `
-      <tr>
-        <td>#${escapeHtml(a.attempt_id)}</td>
-        <td>${escapeHtml(a.worker_pid || "-")}</td>
-        <td>${escapeHtml(fmtTime(a.enqueued_at_ms))}</td>
-        <td>${escapeHtml(fmtTime(a.dispatched_at_ms))}</td>
-        <td>${escapeHtml(fmtTime(a.ended_at_ms))}</td>
-        <td><span class="tag ${a.result === "completed" ? "tag-completed" : a.result === "running" ? "tag-running" : "tag-high"}">${escapeHtml(a.result)}</span></td>
-      </tr>
-    `).join("");
+    const cards = attempts.map((a) => {
+      const cls = a.result === "completed" ? "is-completed" : a.result === "running" ? "is-running" : "is-failed";
+      const tagCls = a.result === "completed" ? "tag-completed" : a.result === "running" ? "tag-running" : "tag-failed";
+      const dur = a.ended_at_ms && a.dispatched_at_ms ? `${a.ended_at_ms - a.dispatched_at_ms} ms` : "进行中";
+      return `
+        <div class="step-card ${cls}">
+          <div class="step-num">${escapeHtml(a.attempt_id)}</div>
+          <div>
+            <div><strong>Worker PID ${escapeHtml(a.worker_pid || "-")}</strong> · 耗时 ${escapeHtml(dur)}</div>
+            <div class="step-meta">
+              <span>入队 ${escapeHtml(fmtTime(a.enqueued_at_ms))}</span>
+              <span>派发 ${escapeHtml(fmtTime(a.dispatched_at_ms))}</span>
+              <span>结束 ${escapeHtml(fmtTime(a.ended_at_ms))}</span>
+            </div>
+          </div>
+          <span class="tag ${tagCls}">${escapeHtml(a.result)}</span>
+        </div>
+      `;
+    }).join("");
 
-    box.innerHTML = `
-      <table class="history-table">
-        <thead>
-          <tr><th>尝试</th><th>进程 PID</th><th>入队时间</th><th>派发时间</th><th>结束时间</th><th>结果</th></tr>
-        </thead>
-        <tbody>${rows}</tbody>
-      </table>
-    `;
+    box.innerHTML = `<div class="history-steps">${cards}</div>`;
   }
 
   async function fetchClusterStatus() {
@@ -539,7 +577,14 @@
     const data = await res.json();
 
     const workers = data.workers || [];
-    $("worker-count").textContent = `${workers.length} 个进程`;
+    const busyCount = workers.filter((w) => w.state === "busy").length;
+    $("worker-count").textContent = `${busyCount} 忙碌 / ${workers.length} 总数`;
+    $("kpi-workers").textContent = `${busyCount} / ${workers.length}`;
+    $("kpi-workers-sub").textContent = busyCount > 0 ? "并行计算中" : "全部空闲就绪";
+    $("kpi-worker-dots").innerHTML = workers
+      .map((w) => `<span class="kpi-dot ${w.state === "busy" ? "busy" : "idle"}" title="PID ${escapeHtml(w.pid)} (${escapeHtml(w.state)})"></span>`)
+      .join("");
+
     const wList = $("workers-list");
     wList.innerHTML = "";
     workers.forEach((w) => {
@@ -547,18 +592,22 @@
       const row = document.createElement("div");
       row.className = "worker-row";
       const busyText = w.state === "busy"
-        ? `作业 #${escapeHtml(w.job_id)} 图块 #${escapeHtml(w.tile_id)} (尝试 ${escapeHtml(w.attempt_id)})`
-        : "空闲等待中";
+        ? `作业 #${escapeHtml(w.job_id)} · 图块 #${escapeHtml(w.tile_id)} (尝试 #${escapeHtml(w.attempt_id)})`
+        : "空闲等待任务";
       row.innerHTML = `
-        <div>
-          <strong>PID ${escapeHtml(w.pid)}</strong>
-          <div class="muted small">${busyText}</div>
+        <div class="worker-info">
+          <span class="worker-dot ${w.state === "busy" ? "busy" : "idle"}"></span>
+          <div style="min-width:0">
+            <div class="worker-title">PID ${escapeHtml(w.pid)}</div>
+            <div class="worker-sub">${busyText}</div>
+          </div>
         </div>
       `;
       if (w.state === "busy") {
         const killBtn = document.createElement("button");
         killBtn.className = "btn btn-danger small";
-        killBtn.textContent = "终止进程";
+        killBtn.textContent = "Kill";
+        killBtn.title = "发送 SIGKILL 演示故障恢复";
         killBtn.addEventListener("click", async () => {
           await apiFetch(`/api/workers/${w.pid}/kill`, { method: "POST" });
           await refreshAll();
@@ -567,7 +616,7 @@
       } else {
         const idleTag = document.createElement("span");
         idleTag.className = "tag tag-queued";
-        idleTag.textContent = "idle";
+        idleTag.textContent = "IDLE";
         row.appendChild(idleTag);
       }
       wList.appendChild(row);
@@ -575,35 +624,42 @@
 
     const qHigh = (data.ready_queue && data.ready_queue.high) || [];
     const qNormal = (data.ready_queue && data.ready_queue.normal) || [];
-    $("q-high-count").textContent = `(${qHigh.length})`;
-    $("q-normal-count").textContent = `(${qNormal.length})`;
+    const qTotal = qHigh.length + qNormal.length;
+    $("q-high-count").textContent = String(qHigh.length);
+    $("q-normal-count").textContent = String(qNormal.length);
+    $("kpi-queue-total").textContent = String(qTotal);
+    $("kpi-queue-sub").textContent = `高优 ${qHigh.length} · 普通 ${qNormal.length}`;
+    $("kpi-queue-bar").style.width = `${Math.min(100, qTotal * 5)}%`;
+
     $("q-high-list").innerHTML = qHigh.length
-      ? qHigh.map((i) => `<span class="q-chip">J${escapeHtml(i.job_id)}:T${escapeHtml(i.tile_id)}</span>`).join("")
-      : `<span class="muted small">空</span>`;
+      ? qHigh.map((i) => `<span class="q-chip high">J${escapeHtml(i.job_id)}:T${escapeHtml(i.tile_id)}</span>`).join("")
+      : `<span class="muted small">队列为空</span>`;
     $("q-normal-list").innerHTML = qNormal.length
       ? qNormal.map((i) => `<span class="q-chip">J${escapeHtml(i.job_id)}:T${escapeHtml(i.tile_id)}</span>`).join("")
-      : `<span class="muted small">空</span>`;
+      : `<span class="muted small">队列为空</span>`;
 
     if (data.fs_stats) {
       const fs = data.fs_stats;
-      const totalHits = (fs.cache_hits || 0) + (fs.cache_misses || 0);
-      const hitRate = totalHits > 0 ? ((fs.cache_hits / totalHits) * 100).toFixed(1) + "%" : "-";
-      const usedBlocks = (fs.total_blocks || 0) - (fs.free_blocks || 0);
-      $("fs-stats").innerHTML = `
-        <div>磁盘总块数：${escapeHtml(fs.total_blocks)}</div>
-        <div>已用/空闲：${escapeHtml(usedBlocks)} / ${escapeHtml(fs.free_blocks)}</div>
-        <div>LRU 缓存容量：${escapeHtml(fs.cache_capacity)} 块</div>
-        <div>缓存命中率：${escapeHtml(hitRate)} (${escapeHtml(fs.cache_hits)}/${escapeHtml(totalHits)})</div>
-      `;
+      const totalBlocks = fs.total_blocks || 1;
+      const usedBlocks = Math.max(0, totalBlocks - (fs.free_blocks || 0));
+      const diskPct = ((usedBlocks / totalBlocks) * 100).toFixed(1);
+      $("kpi-disk-pct").textContent = `${diskPct}%`;
+      $("kpi-disk-sub").textContent = `${usedBlocks} / ${totalBlocks} 块`;
+      $("kpi-disk-bar").style.width = `${Math.min(100, Number(diskPct))}%`;
+
+      const totalAccess = (fs.cache_hits || 0) + (fs.cache_misses || 0);
+      const hitPct = totalAccess > 0 ? ((fs.cache_hits / totalAccess) * 100).toFixed(1) : null;
+      $("kpi-cache-rate").textContent = hitPct !== null ? `${hitPct}%` : "-";
+      $("kpi-cache-sub").textContent = `${fs.cache_hits || 0} / ${totalAccess} 次 (容量 ${fs.cache_capacity || 0} 块)`;
+      $("kpi-cache-bar").style.width = `${hitPct !== null ? Math.min(100, Number(hitPct)) : 0}%`;
     }
   }
 
   function ingestEventForGantt(ev) {
     const pid = ev.worker_pid;
     const ts = ev.timestamp_ms;
-    if (pid && !state.knownPids.includes(pid)) {
-      state.knownPids.push(pid);
-    }
+    if (pid && !state.knownPids.includes(pid)) state.knownPids.push(pid);
+
     if (ev.type === "DISPATCH" && pid) {
       if (state.ganttOriginMs === null || ts < state.ganttOriginMs) state.ganttOriginMs = ts;
       state.ganttSpans.push({
@@ -649,7 +705,6 @@
     });
     const totalDuration = Math.max(1000, maxT - minT);
 
-    // 仅展示最近有活动的 PID，避免过长
     const activePids = state.knownPids.filter((pid) =>
       state.ganttSpans.some((s) => s.pid === pid) || !state.deadPids.has(pid)
     );
@@ -659,10 +714,10 @@
       const row = document.createElement("div");
       row.className = "gantt-row";
 
-      const label = document.createElement("div");
       const isDead = state.deadPids.has(pid);
+      const label = document.createElement("div");
       label.className = `gantt-pid ${isDead ? "dead" : ""}`;
-      label.textContent = isDead ? `PID ${pid} ✕` : `PID ${pid}`;
+      label.innerHTML = `<span class="gantt-pid-dot"></span><span>PID ${escapeHtml(pid)}${isDead ? " ✕" : ""}</span>`;
       row.appendChild(label);
 
       const track = document.createElement("div");
@@ -673,11 +728,11 @@
         .forEach((s) => {
           const end = s.end_ms ?? now;
           const leftPct = Math.max(0, ((s.start_ms - minT) / totalDuration) * 100);
-          const widthPct = Math.max(1.8, ((Math.max(end, s.start_ms + 30) - s.start_ms) / totalDuration) * 100);
+          const widthPct = Math.max(2.2, ((Math.max(end, s.start_ms + 30) - s.start_ms) / totalDuration) * 100);
 
           const bar = document.createElement("div");
           bar.className = `gantt-bar prio-${escapeHtml(s.priority)} state-${escapeHtml(s.status)}`;
-          bar.style.left = `${Math.min(98, leftPct)}%`;
+          bar.style.left = `${Math.min(97.5, leftPct)}%`;
           bar.style.width = `${Math.min(100 - leftPct, widthPct)}%`;
           const star = s.priority === "high" ? "★" : "";
           const suffix = s.status === "killed" ? " ✕" : "";
@@ -719,8 +774,11 @@
       const item = document.createElement("div");
       item.className = `event-item ${escapeHtml(ev.type)}`;
       item.innerHTML = `
-        <div><span class="event-time">${escapeHtml(fmtTime(ev.timestamp_ms))}</span><strong>${escapeHtml(ev.type)}</strong></div>
-        <div>${escapeHtml(ev.message)}</div>
+        <div class="event-head">
+          <span class="event-type">${escapeHtml(ev.type)}</span>
+          <span class="event-time">${escapeHtml(fmtTime(ev.timestamp_ms))}</span>
+        </div>
+        <div class="event-msg">${escapeHtml(ev.message)}</div>
       `;
       list.prepend(item);
     });
