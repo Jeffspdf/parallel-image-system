@@ -122,6 +122,20 @@
       </div>
     </section>
 
+    <!-- 管理员系统控制条：调度策略展示 + 整盘一致性备份与恢复 -->
+    <section id="admin-ops-bar" class="ops-bar hidden">
+      <div class="ops-info">
+        <span id="policy-badge" class="ops-pill">调度策略：Priority</span>
+        <span id="backup-status" class="muted small">磁盘快照：尚未创建备份</span>
+      </div>
+      <div class="ops-actions">
+        <button type="button" id="fs-backup-btn" class="btn btn-accent small">创建整盘备份</button>
+        <button type="button" id="fs-restore-btn" class="btn btn-ghost small" disabled>从备份恢复</button>
+      </div>
+    </section>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
     <!-- 舒展双栏布局：左侧控制轨 + 右侧超大主舞台 -->
     <main class="workspace">
       <!-- 左侧轨：提交作业 + 作业列表 -->

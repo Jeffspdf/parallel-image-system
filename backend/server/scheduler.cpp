@@ -14,10 +14,11 @@ namespace pis {
 static void syserr(const char* what) { throw std::system_error(errno,std::generic_category(),what); }
 void Scheduler::event(const std::string& type,AttemptKey k,int pid,const std::string& message) {
     bool tile=k.attempt!=0;
-    events_.emplace_back(Obj{{"event_id",events_.size()+1},{"timestamp_ms",now_ms()},{"type",type},
+    events_.push_back({Obj{{"event_id",events_.size()+1},{"timestamp_ms",now_ms()},{"type",type},
         {"job_id",k.job?Json(k.job):Json(nullptr)},{"tile_id",tile?Json(k.tile):Json(nullptr)},
         {"attempt_id",tile?Json(k.attempt):Json(nullptr)},{"worker_pid",pid?Json(pid):Json(nullptr)},
-        {"priority",k.job?Json(jobs_.at(k.job).priority):Json(nullptr)},{"message",message}});
+        {"priority",k.job?Json(jobs_.at(k.job).priority):Json(nullptr)},{"message",message}},
+        k.job?jobs_.at(k.job).owner:""});
 }
 void Scheduler::spawn(Worker& w) {
     int pair[2];
@@ -55,7 +56,7 @@ static void stop_and_wait(Worker& w) {
     terminate(w);
     while (waitpid(w.pid,nullptr,0)<0 && errno==EINTR) {}
 }
-Scheduler::Scheduler(SimFS& fs,int workers):fs_(fs),workers_(workers) {
+Scheduler::Scheduler(SimFS& fs,int workers,std::string policy):fs_(fs),policy_(std::move(policy)),workers_(workers) {
     restore();
     try {
         for (auto& w:workers_) spawn(w);
@@ -195,6 +196,47 @@ Json Scheduler::kill_worker(const User& u,int pid) {
     }
     throw HttpError(404,"worker not found");
 }
+Json Scheduler::backup(const User& u) {
+    if (!u.admin()) throw HttpError(403,"forbidden");
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto path=fs_.default_backup_path();
+    auto gen=fs_.backup(path);
+    event("FS_BACKUP",{},0,"Disk backup created");
+    return Obj{{"backup_path",path},{"size_bytes",uint64_t(total_blocks)*block_size},
+               {"generation",gen},{"timestamp_ms",events_.back().data.at("timestamp_ms")}};
+}
+Json Scheduler::restore_backup(const User& u) {
+    if (!u.admin()) throw HttpError(403,"forbidden");
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto path=fs_.default_backup_path();
+    uint64_t gen;
+    RecoveredJobs recovered;
+    try {
+        gen=fs_.restore_staged(path,[&](SimFS& staged) {
+            try { recover_jobs(staged,recovered); }
+            catch (const std::system_error& e) {
+                if (e.code().value()==ENOENT || e.code().value()==ENOTDIR || e.code().value()==EISDIR)
+                    throw std::invalid_argument("backup is missing required job files");
+                throw;
+            }
+        },[&]() noexcept {
+            for (auto& w:workers_) terminate(w);
+            for (auto& w:workers_) if (w.pid) {
+                stop_and_wait(w);
+                close(w.fd);
+                w=Worker{};
+            }
+            adopt_jobs(recovered);
+            wake_.notify_one();
+        });
+    } catch (const std::system_error& e) {
+        if (e.code().value()==ENOENT) throw HttpError(404,"backup not found");
+        throw;
+    }
+    for (int id:recovered.finished) event("JOB_COMPLETE",{id,0,0},0,"Job completed");
+    event("FS_RESTORE",{},0,"Disk backup restored");
+    return Obj{{"restored_from",path},{"generation",gen},{"restored_jobs",jobs_.size()}};
+}
 Json Scheduler::cluster(const User& u) {
     if (!u.admin()) throw HttpError(403,"forbidden");
     std::lock_guard<std::mutex> l(mutex_);
@@ -219,15 +261,24 @@ Json Scheduler::cluster(const User& u) {
     Obj stats{{"disk_size_bytes",uint64_t(total_blocks)*block_size},{"free_blocks",s.free_blocks},
               {"total_blocks",total_blocks},{"cache_capacity",s.cache.capacity},{"cache_hits",s.cache.hits},
               {"cache_misses",s.cache.misses}};
-    return Obj{{"ready_queue",Obj{{"high",queue(high_)},{"normal",queue(normal_)}}},
+    const auto path=fs_.default_backup_path();
+    std::optional<uint64_t> gen;
+    bool exists=true;
+    try { gen=fs_.inspect_backup(path); exists=gen.has_value(); }
+    catch (const std::invalid_argument&) { /* Present, but no readable generation. */ }
+    stats["generation"]=fs_.generation();
+    stats["has_backup"]=exists;
+    stats["backup_path"]=path;
+    stats["backup_generation"]=gen?Json(*gen):Json(nullptr);
+    return Obj{{"policy",policy_},{"ready_queue",Obj{{"high",queue(high_)},{"normal",queue(normal_)}}},
                {"workers",std::move(workers)},{"fs_stats",std::move(stats)}};
 }
 Json Scheduler::events(const User& u,int64_t since) {
     std::lock_guard<std::mutex> l(mutex_);
     Arr a;
     for (size_t i=static_cast<size_t>(since);i<events_.size();++i) {
-        auto& e=events_[i]; auto& id=e.at("job_id");
-        if (u.admin() || (!id.null() && jobs_.at(id.integer()).owner==u.name)) a.push_back(e);
+        const auto& e=events_[i];
+        if (u.admin() || e.owner==u.name) a.push_back(e.data);
     }
     return Obj{{"events",std::move(a)}};
 }

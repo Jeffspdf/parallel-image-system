@@ -53,6 +53,7 @@ struct Worker {
 };
 class Scheduler {
     SimFS& fs_;
+    const std::string policy_;
     std::mutex mutex_;
     std::condition_variable wake_;
     std::thread loop_;
@@ -61,7 +62,16 @@ class Scheduler {
     std::map<int,Job> jobs_;
     std::vector<Worker> workers_;
     std::deque<AttemptKey> high_,normal_;
-    std::vector<Json> events_;
+    struct Event { Json data; std::string owner; };
+    std::vector<Event> events_;
+    struct RecoveredJobs {
+        std::map<int,Job> jobs;
+        std::deque<AttemptKey> high,normal;
+        std::vector<int> finished;
+        int next_id=1;
+    };
+    void recover_jobs(SimFS&,RecoveredJobs&);
+    void adopt_jobs(RecoveredJobs&) noexcept;
     void restore();
     void checkpoint(const Job&);
     void finish(Job&);
@@ -76,7 +86,7 @@ class Scheduler {
     void accept_result(Worker&);
     Job& access(const User&,int);
 public:
-    Scheduler(SimFS&,int workers);
+    Scheduler(SimFS&,int workers,std::string policy="priority");
     ~Scheduler();
     Json submit(const User&,const Json&);
     Json jobs(const User&);
@@ -86,6 +96,8 @@ public:
     Json cluster(const User&);
     Json events(const User&,int64_t since);
     Json kill_worker(const User&,int);
+    Json backup(const User&);
+    Json restore_backup(const User&);
 };
 int64_t now_ms();
 }

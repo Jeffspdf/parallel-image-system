@@ -381,6 +381,53 @@ input:focus, select:focus {
 .kpi-bar-fill.cyan { background: var(--g-blue); }
 .kpi-bar-fill.emerald { background: var(--g-green); }
 
+/* Admin System Operations Bar (Policy + Disk Backup/Restore) */
+.ops-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  margin-bottom: 22px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.ops-info, .ops-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ops-pill {
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 12px;
+  border-radius: var(--pill);
+  background: var(--g-purple-soft);
+  color: var(--g-purple);
+}
+
+/* Material 3 Dark Snackbar Toast */
+.toast {
+  position: fixed;
+  right: 28px;
+  bottom: 28px;
+  z-index: 50;
+  padding: 12px 20px;
+  border-radius: var(--radius-sm);
+  background: #303134;
+  color: var(--ink);
+  font-size: 13px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  border: 1px solid var(--border-strong);
+  max-width: 420px;
+}
+.toast.is-error { border-color: var(--g-red); color: var(--g-red); }
+
 /* Generous 2-Column Asymmetric Layout (Left Rail + Wide Main Stage) */
 .workspace {
   display: grid;
@@ -973,6 +1020,8 @@ input:focus, select:focus {
 .event-item.WORKER_EXIT, .event-item.REQUEUE { border-left-color: var(--g-red-solid); }
 .event-item.TILE_COMPLETE, .event-item.JOB_COMPLETE { border-left-color: var(--g-green-solid); }
 .event-item.WORKER_SPAWN { border-left-color: var(--g-purple-solid); }
+.event-item.FS_BACKUP { border-left-color: var(--g-blue); }
+.event-item.FS_RESTORE { border-left-color: var(--g-amber); }
 
 .event-head {
   display: flex;

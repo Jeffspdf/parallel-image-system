@@ -1,4 +1,5 @@
 #include "scheduler.hpp"
+#include "checkpoint.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cerrno>
@@ -80,7 +81,7 @@ static void erase_tree(SimFS& fs,const std::string& path) {
         for (const auto& n:fs.readdir(path)) erase_tree(fs,path+"/"+n);
     fs.remove(path);
 }
-void Scheduler::checkpoint(const Job& j) {
+static void write_checkpoint(SimFS& fs,const Job& j) {
     Arr history;
     for (const auto& t:j.tiles) {
         Arr a;
@@ -88,79 +89,89 @@ void Scheduler::checkpoint(const Job& j) {
         history.emplace_back(std::move(a));
     }
     Json meta=Obj{{"job",j.summary()},{"demo_delay_ms",j.delay},{"history",std::move(history)}};
-    fs_.write(j.path()+"/meta.json",meta.dump());
+    fs.write(j.path()+"/meta.json",meta.dump());
 }
-void Scheduler::enqueue(Job& j,int t) {
+void Scheduler::checkpoint(const Job& j) { write_checkpoint(fs_,j); }
+static void enqueue_tile(Job& j,int t,std::deque<AttemptKey>& queue) {
     auto& tile=j.tiles.at(t);
     tile.enqueued=now_ms();
-    (j.priority=="high"?high_:normal_).push_back({j.id,t,tile.next()});
+    queue.push_back({j.id,t,tile.next()});
 }
-void Scheduler::finish(Job& j) {
+void Scheduler::enqueue(Job& j,int t) {
+    enqueue_tile(j,t,policy_=="priority" && j.priority=="high"?high_:normal_);
+}
+static void assemble(SimFS& fs,Job& j) {
     Image output{j.width,j.height,Bytes(size_t(j.width)*j.height*3,0)};
     for (size_t id=0;id<j.tiles.size();++id)
-        paste(output,j.rect(id),decode_bmp(fs_.read(j.tile_path(id))));
-    fs_.write(j.path()+"/output.bmp",encode_bmp(output));
+        paste(output,j.rect(id),decode_bmp(fs.read(j.tile_path(id))));
+    fs.write(j.path()+"/output.bmp",encode_bmp(output));
     j.status="completed"; j.finished=now_ms();
-    checkpoint(j);
+    write_checkpoint(fs,j);
     j.source={};
+}
+void Scheduler::finish(Job& j) {
+    assemble(fs_,j);
     event("JOB_COMPLETE",{j.id,0,0},0,"Job completed");
 }
-void Scheduler::restore() {
-    auto roots=fs_.readdir("/");
-    if (std::find(roots.begin(),roots.end(),"jobs")==roots.end()) fs_.mkdir("/jobs");
-    for (const auto& name:fs_.readdir("/jobs")) {
+void Scheduler::recover_jobs(SimFS& fs,RecoveredJobs& state) {
+    auto roots=fs.readdir("/");
+    if (std::find(roots.begin(),roots.end(),"jobs")==roots.end()) fs.mkdir("/jobs");
+    for (const auto& name:fs.readdir("/jobs")) {
         std::string path="/jobs/"+name;
         Bytes raw;
-        try { raw=fs_.read(path+"/meta.json"); }
+        try { raw=fs.read(path+"/meta.json"); }
         catch (const std::system_error& e) {
             if (e.code().value()!=ENOENT) throw;
-            erase_tree(fs_,path); continue; // submission interrupted before publishing meta.json
+            erase_tree(fs,path); continue; // submission interrupted before publishing meta.json
         }
-        auto meta=Json::parse(raw);
-        const auto& s=meta.at("job");
-        Job j;
-        j.id=s.at("job_id").integer(); j.owner=s.at("owner").str(); j.filename=s.at("filename").str();
-        j.op=s.at("operation").str(); j.priority=s.at("priority").str(); j.status=s.at("status").str();
-        j.width=s.at("width").integer(); j.height=s.at("height").integer();
-        j.rows=s.at("tile_rows").integer(); j.cols=s.at("tile_cols").integer();
-        j.delay=meta.at("demo_delay_ms").integer(); j.created=s.at("created_at_ms").number();
-        j.finished=s.at("finished_at_ms").null()?0:s.at("finished_at_ms").number();
-        j.tiles.resize(s.at("total_tiles").integer());
+        Job j=decode_checkpoint(raw,name);
         bool terminal=j.status=="completed" || j.status=="failed";
         for (size_t i=0;i<j.tiles.size();++i) {
             auto& t=j.tiles[i];
-            for (const auto& a:meta.at("history").array().at(i).array()) {
-                const auto& f=a.array();
-                t.attempts.push_back({f.at(0).integer(),f.at(1).number(),f.at(2).number(),f.at(3).number(),f.at(4).str()});
-            }
-            t.done=!t.attempts.empty() && t.attempts.back().result=="completed";
             if (t.running()) {
                 // The tile's own atomic commit can precede the metadata checkpoint.
-                try { fs_.stat(j.tile_path(i)); t.done=true; }
+                try { fs.stat(j.tile_path(i)); t.done=true; }
                 catch (const std::system_error& e) { if (e.code().value()!=ENOENT) throw; }
                 t.attempts.back().result=t.done?"completed":"failed_killed";
                 t.attempts.back().ended=now_ms();
             }
             j.completed+=t.done;
-            if (!t.done && !terminal) enqueue(j,i);
+            if (!t.done && !terminal) enqueue_tile(j,i,policy_=="priority" && j.priority=="high"?state.high:state.normal);
         }
-        next_id_=std::max(next_id_,j.id+1);
-        Job& job=jobs_.emplace(j.id,std::move(j)).first->second;
+        state.next_id=std::max(state.next_id,j.id+1);
+        Job& job=state.jobs.emplace(j.id,std::move(j)).first->second;
         if (!terminal) {
-            job.source=decode_bmp(fs_.read(path+"/input.bmp"));
+            job.source=decode_bmp(fs.read(path+"/input.bmp"));
+            if (job.source.width!=job.width || job.source.height!=job.height)
+                throw std::invalid_argument("job dimensions disagree with input.bmp");
             if (job.completed==int(job.tiles.size())) {
                 // A previous final assembly may have committed before its metadata update.
                 bool published=true;
-                try { fs_.stat(path+"/output.bmp"); }
+                try { fs.stat(path+"/output.bmp"); }
                 catch (const std::system_error& e) { if (e.code().value()!=ENOENT) throw; published=false; }
                 if (published) {
                     job.status="completed"; job.finished=now_ms();
-                    try { checkpoint(job); } catch (const std::system_error&) {}
+                    write_checkpoint(fs,job);
                     job.source={};
-                } else finish(job);
-            } else checkpoint(job);
+                } else {
+                    assemble(fs,job);
+                    state.finished.push_back(job.id);
+                }
+            } else write_checkpoint(fs,job);
         }
     }
+}
+void Scheduler::adopt_jobs(RecoveredJobs& state) noexcept {
+    jobs_.swap(state.jobs);
+    high_.swap(state.high);
+    normal_.swap(state.normal);
+    next_id_=state.next_id;
+}
+void Scheduler::restore() {
+    RecoveredJobs state;
+    recover_jobs(fs_,state);
+    adopt_jobs(state);
+    for (int id:state.finished) event("JOB_COMPLETE",{id,0,0},0,"Job completed");
 }
 Json Scheduler::submit(const User& user,const Json& req) {
     Job j;

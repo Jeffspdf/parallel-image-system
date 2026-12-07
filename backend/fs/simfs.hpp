@@ -2,6 +2,8 @@
 #include "device.hpp"
 #include "../bytes.hpp"
 #include <mutex>
+#include <functional>
+#include <optional>
 #include <vector>
 
 namespace pis {
@@ -22,6 +24,10 @@ class SimFS {
     int child(int parent,const std::string& name) const;
     void replace(const std::string& path,const Bytes& data,bool dir);
     std::vector<uint32_t> chain(int inode) ;
+    SimFS(const Device& live,const BackupImage& backup);
+    friend class Scheduler;
+    uint64_t restore_staged(const std::string&,const std::function<void(SimFS&)>& prepare,
+                            const std::function<void()>& installed);
 public:
     SimFS(const std::string& path,size_t cache);
     Stat stat(const std::string& path);
@@ -31,5 +37,11 @@ public:
     void mkdir(const std::string& path);
     void remove(const std::string& path);
     FsStats stats();
+    std::string default_backup_path() const { return disk_.path()+".bak"; }
+    uint64_t generation();
+    std::optional<uint64_t> inspect_backup(const std::string& path);
+    uint64_t backup(const std::string& dst_path);
+    uint64_t restore_from(const std::string& src_path);
+    uint64_t restore_from(const std::string& src_path,const std::function<void()>& before_replace);
 };
 }

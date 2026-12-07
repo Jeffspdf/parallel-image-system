@@ -56,6 +56,7 @@ Authenticated endpoints require header: `Authorization: Bearer <token>`.
     - `operation`: `"grayscale" | "invert" | "blur"`
     - `priority`: `"normal" | "high"`
   - Response `201`: `{"job_id": 1, "status": "queued", "total_tiles": 16}`
+  - Response `507`: `{"error": "insufficient simfs space"}` (when free blocks/inodes cannot fit the job)
 - `GET /api/jobs`
   - Normal `user`: returns only jobs submitted by `username`.
   - `admin`: returns all jobs.
@@ -138,7 +139,7 @@ Authenticated endpoints require header: `Authorization: Bearer <token>`.
     ```
 
 ### 3.3 Cluster, Queue, Events & Admin Control
-- `GET /api/cluster/status` (admin; or read-only summary)
+- `GET /api/cluster/status` (admin only, `403` for normal user; under `--policy fifo`, all tiles enter `ready_queue.normal` in arrival order)
   - Response `200`:
     ```json
     {
@@ -162,8 +163,13 @@ Authenticated endpoints require header: `Authorization: Bearer <token>`.
         "total_blocks": 16384,
         "cache_capacity": 256,
         "cache_hits": 1024,
-        "cache_misses": 128
-      }
+        "cache_misses": 128,
+        "generation": 12,
+        "has_backup": true,
+        "backup_path": "disk.img.bak",
+        "backup_generation": 12
+      },
+      "policy": "priority"
     }
     ```
 - `GET /api/events?since_id=0`
@@ -185,7 +191,13 @@ Authenticated endpoints require header: `Authorization: Bearer <token>`.
       ]
     }
     ```
-  - `type`: `"JOB_SUBMIT" | "DISPATCH" | "TILE_COMPLETE" | "WORKER_EXIT" | "REQUEUE" | "WORKER_SPAWN" | "JOB_COMPLETE"`
+  - `type`: `"JOB_SUBMIT" | "DISPATCH" | "TILE_COMPLETE" | "WORKER_EXIT" | "REQUEUE" | "WORKER_SPAWN" | "JOB_COMPLETE" | "FS_BACKUP" | "FS_RESTORE"`
 - `POST /api/workers/{pid}/kill` (admin only, `403` for normal user)
   - Sends `SIGKILL` to `pid` (if it is an active managed worker).
   - Response `200`: `{"killed_pid": 12345}`
+- `POST /api/fs/backup` (admin only, `403` for normal user)
+  - Creates a consistent full-disk snapshot at `<disk_path>.bak` while holding the SimFS lock (atomic temp-write + fsync + rename).
+  - Response `200`: `{"backup_path": "disk.img.bak", "size_bytes": 67108864, "generation": 12, "timestamp_ms": 1733220005000}`
+- `POST /api/fs/restore` (admin only, `403` for normal user)
+  - Validates `<disk_path>.bak` (`404` if not found, `400` if invalid/corrupted), stops active worker tasks, restores disk image & invalidates LRU cache, and reloads jobs from the restored image.
+  - Response `200`: `{"restored_from": "disk.img.bak", "generation": 12, "restored_jobs": 2}`

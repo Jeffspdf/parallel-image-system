@@ -1,4 +1,5 @@
 #include "simfs.hpp"
+#include "../server/checkpoint.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -36,49 +37,123 @@ std::pair<std::string,std::string> split(const std::string& path) {
     valid_name(name);
     return {i ? path.substr(0,i) : "/",name};
 }
+uint64_t header_generation(const Block& h) {
+    if (std::memcmp(h.data(),"PISFS001",8) || u32(&h[8])!=block_size ||
+        u32(&h[12])!=total_blocks || u32(&h[16])!=inode_count ||
+        u32(&h[40])!=checksum(h.data(),40)) return 0;
+    return u32(&h[28]) | (uint64_t(u32(&h[32]))<<32);
 }
-
-SimFS::SimFS(const std::string& path,size_t cap) : disk_(path,cap) {
-    if (disk_.fresh) {
-        Bytes m(bank_size,0);
-        for (uint32_t b=0;b<first_data;++b) mark(m,block_size,b,true);
-        mark(m,0,0,true);
-        put32(&m[record(0)],2);
-        commit(std::move(m),total_blocks-first_data,inode_count-1);
-        return;
-    }
+struct Metadata {
+    std::array<Bytes,2> banks;
+    int active=1;
+    uint64_t generation=0;
+    uint32_t free_blocks=0, free_inodes=0;
+    bool blank=true;
+};
+template<class Disk> Metadata load_metadata(Disk& disk,bool strict) {
+    Metadata state;
+    int valid=0;
     for (int bank=0;bank<2;++bank) {
-        Block h=disk_.read(bank);
-        if (std::memcmp(h.data(),"PISFS001",8) || u32(&h[8])!=block_size ||
-            u32(&h[12])!=total_blocks || u32(&h[16])!=inode_count ||
-            u32(&h[40])!=checksum(h.data(),40)) continue;
+        Block h=disk.read(bank);
+        if (h==Block{}) continue; // the first commit has only one published bank
+        state.blank=false;
+        uint64_t gen=header_generation(h);
+        if (!gen) {
+            if (strict) throw std::invalid_argument("invalid backup superblock");
+            continue;
+        }
         Bytes m;
         m.reserve(bank_size);
         for (uint32_t b=0;b<bank_blocks;++b) {
-            auto page=disk_.read(2+bank*bank_blocks+b);
+            auto page=disk.read(2+bank*bank_blocks+b);
             m.append(page.data(),block_size);
         }
-        if (u32(&h[36])!=checksum(m.data(),m.size())) continue;
-        banks_[bank]=std::move(m);
-        uint64_t gen=u32(&h[28]) | (uint64_t(u32(&h[32]))<<32);
-        if (gen>generation_) {
-            active_=bank; generation_=gen;
-            free_blocks_=u32(&h[20]); free_inodes_=u32(&h[24]);
+        if (u32(&h[36])!=checksum(m.data(),m.size())) {
+            if (strict) throw std::invalid_argument("backup metadata checksum mismatch");
+            continue;
+        }
+        ++valid;
+        state.banks[bank]=std::move(m);
+        if (gen>state.generation) {
+            state.active=bank; state.generation=gen;
+            state.free_blocks=u32(&h[20]); state.free_inodes=u32(&h[24]);
         }
     }
-    if (!generation_) {
-        bool blank=true;
-        for (int bank=0;bank<2 && blank;++bank) {
-            Block h=disk_.read(bank);
-            for (char c:h) if (c!=0) { blank=false; break; }
-        }
-        if (!blank) throw std::runtime_error("no valid simfs superblock");
+    if (strict && (!valid || (valid==1 && state.generation!=1)))
+        throw std::invalid_argument("backup missing a published superblock");
+    return state;
+}
+}
+
+SimFS::SimFS(const std::string& path,size_t cap) : disk_(path,cap) {
+    auto state=disk_.fresh?Metadata{}:load_metadata(disk_,false);
+    if (!state.blank) {
+        if (!state.generation) throw std::runtime_error("no valid simfs superblock");
+        banks_=std::move(state.banks);
+        active_=state.active; generation_=state.generation;
+        free_blocks_=state.free_blocks; free_inodes_=state.free_inodes;
+        // After a torn commit, republish the surviving metadata into the bad
+        // bank before exposing the mounted image to full-disk backups.
+        if (banks_[1-active_].empty() && (generation_!=1 || disk_.read(1-active_)!=Block{}))
+            commit(current(),free_blocks_,free_inodes_);
+    } else {
         Bytes m(bank_size,0);
         for (uint32_t b=0;b<first_data;++b) mark(m,block_size,b,true);
         mark(m,0,0,true);
         put32(&m[record(0)],2);
         commit(std::move(m),total_blocks-first_data,inode_count-1);
     }
+}
+uint64_t SimFS::generation() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return generation_;
+}
+std::optional<uint64_t> SimFS::inspect_backup(const std::string& path) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    try {
+        BackupImage image(path);
+        auto gen=std::max(header_generation(image.read(0)),header_generation(image.read(1)));
+        if (!gen) throw std::invalid_argument("no valid backup superblock");
+        return gen;
+    } catch (const std::system_error& e) {
+        if (e.code().value()==ENOENT) return std::nullopt;
+        throw;
+    }
+}
+uint64_t SimFS::backup(const std::string& path) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!writable_) error(EIO,"disk needs remount");
+    disk_.copy_to_file(path);
+    return generation_;
+}
+uint64_t SimFS::restore_from(const std::string& path) {
+    return restore_from(path,{});
+}
+uint64_t SimFS::restore_from(const std::string& path,const std::function<void()>& before_replace) {
+    return restore_staged(path,[&](SimFS&) { if (before_replace) before_replace(); },{});
+}
+SimFS::SimFS(const Device& live,const BackupImage& backup):disk_(live,backup) {
+    auto state=load_metadata(disk_,true);
+    banks_=std::move(state.banks);
+    active_=state.active; generation_=state.generation;
+    free_blocks_=state.free_blocks; free_inodes_=state.free_inodes;
+}
+uint64_t SimFS::restore_staged(const std::string& path,const std::function<void(SimFS&)>& prepare,
+                               const std::function<void()>& installed) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    BackupImage image(path);
+    SimFS staged(disk_,image);
+    uint64_t snapshot_generation=staged.generation_;
+    validate_backup_jobs(staged);
+    if (prepare) prepare(staged);
+    int err=disk_.install(staged.disk_);
+    banks_.swap(staged.banks_);
+    active_=staged.active_; generation_=staged.generation_;
+    free_blocks_=staged.free_blocks_; free_inodes_=staged.free_inodes_;
+    writable_=true;
+    if (installed) installed();
+    if (err) throw std::system_error(err,std::generic_category(),"sync restored disk directory");
+    return snapshot_generation;
 }
 void SimFS::commit(Bytes next,uint32_t blocks,uint32_t inodes) {
     if (!writable_) error(EIO,"disk needs remount");

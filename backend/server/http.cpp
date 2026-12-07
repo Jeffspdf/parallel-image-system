@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cctype>
 #include <cstring>
+#include <cstdlib>
 #include <fcntl.h>
 #include <iostream>
 #include <netinet/in.h>
@@ -229,6 +230,10 @@ Response route(Scheduler& s,Sessions& sessions,const Request& r) {
     }
     if (post && p.size()==2 && p[1]=="login") return json(200,sessions.login(r.body));
     User u=sessions.authenticate(r);
+    if (post && p.size()==3 && p[1]=="fs") {
+        if (p[2]=="backup") return json(200,s.backup(u));
+        if (p[2]=="restore") return json(200,s.restore_backup(u));
+    }
     if (p.size()>=2 && p[1]=="jobs") {
         if (p.size()==2 && post) return json(201,s.submit(u,Json::parse(r.body)));
         if (p.size()==2 && get) return json(200,s.jobs(u));
@@ -284,14 +289,26 @@ void handle(int fd,Scheduler& s,Sessions& sessions,const std::atomic<bool>& stop
 }
 }
 void serve(Scheduler& s,int port,const std::atomic<bool>& stopping,const std::string& bind_addr) {
-    Fd listener(socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0));
-    int yes=1;
-    setsockopt(listener.n,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof(yes));
     sockaddr_in addr{}; addr.sin_family=AF_INET; addr.sin_port=htons(port);
     if (inet_pton(AF_INET,bind_addr.c_str(),&addr.sin_addr)!=1)
         throw std::invalid_argument("invalid --bind IPv4 address: "+bind_addr);
-    if (bind(listener.n,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))<0 || listen(listener.n,64)<0)
-        throw std::system_error(errno,std::generic_category(),"listen");
+    bool inherited=std::getenv("PIS_TEST_LISTENER_STDIN")!=nullptr;
+    Fd listener(inherited?STDIN_FILENO:socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0));
+    if (inherited) {
+        sockaddr_in bound{};
+        int listening=0;
+        socklen_t size=sizeof(bound), opt=sizeof(listening);
+        if (getsockname(listener.n,reinterpret_cast<sockaddr*>(&bound),&size)<0 ||
+            getsockopt(listener.n,SOL_SOCKET,SO_ACCEPTCONN,&listening,&opt)<0 || !listening ||
+            bound.sin_family!=AF_INET || bound.sin_addr.s_addr!=addr.sin_addr.s_addr ||
+            bound.sin_port!=addr.sin_port || fcntl(listener.n,F_SETFD,FD_CLOEXEC)<0)
+            throw std::runtime_error("invalid inherited test listener");
+    } else {
+        int yes=1;
+        setsockopt(listener.n,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof(yes));
+        if (bind(listener.n,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))<0 || listen(listener.n,64)<0)
+            throw std::system_error(errno,std::generic_category(),"listen");
+    }
     Sessions sessions;
     std::vector<std::thread> pool;
     // Share a nonblocking listening socket. Each connection belongs to one thread.

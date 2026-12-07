@@ -1,3 +1,4 @@
+#include "test_service.hpp"
 #include <algorithm>
 #include <array>
 #include <deque>
@@ -56,14 +57,52 @@ std::pair<double, double> simulate(std::size_t workers, bool priority) {
     }
     return {double(wait) / high_count, double(turnaround) / normal_count};
 }
+
+std::pair<double,double> live_run(int workers,bool priority) {
+    using namespace test_service;
+    TempDir tmp;
+    Child server;
+    const char* policy=priority?"priority":"fifo";
+    start_server(server,tmp.path/"disk.img",workers,policy);
+    auto token=login("admin","admin123");
+    auto status=Json::parse(request("GET","/api/cluster/status",token));
+    require(status.at("policy").str()==policy && status.at("workers").array().size()==size_t(workers),
+            "unexpected live server configuration");
+    const auto bmp=make_bmp(96,64);
+    std::vector<std::string> paths;
+    const auto start=Clock::now();
+    for (int i=0;i<4;++i) {
+        std::this_thread::sleep_until(start+std::chrono::milliseconds(40*i));
+        paths.push_back(submit(token,"bench.bmp","invert",i<2?"normal":"high",i<2?4:2,120,bmp));
+    }
+    for (const auto& path:paths) wait_job(path,token);
+    auto events=Json::parse(request("GET","/api/events?since_id=0",token));
+    std::map<int,int64_t> first_dispatch;
+    for (const auto& e:events.at("events").array())
+        if (e.at("type").str()=="DISPATCH")
+            first_dispatch.emplace(e.at("job_id").integer(),e.at("timestamp_ms").number());
+    int64_t wait=0,turnaround=0;
+    for (const auto& path:paths) {
+        auto detail=Json::parse(request("GET",path,token));
+        const auto& job=detail.at("job");
+        auto created=job.at("created_at_ms").number();
+        if (job.at("priority").str()=="high")
+            wait+=first_dispatch.at(job.at("job_id").integer())-created;
+        else turnaround+=job.at("finished_at_ms").number()-created;
+    }
+    server.shutdown();
+    return {wait/2.0,turnaround/2.0};
+}
 }
 
 int main(int argc, char** argv) {
     std::string count = "4";
-    const char* usage = "Usage: bench_schedule [--workers N]";
+    bool live=false;
+    const char* usage = "Usage: bench_schedule [--live] [--workers N]";
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") { std::cout << usage << '\n'; return 0; }
+        if (arg == "--live") { live=true; continue; }
         if (arg == "--workers" && i + 1 < argc) count = argv[++i];
         else if (arg.rfind("--workers=", 0) == 0) count = arg.substr(10);
         else { std::cerr << usage << '\n'; return 2; }
@@ -78,13 +117,24 @@ int main(int argc, char** argv) {
     // No run can occupy more workers than the total number of tiles.
     int tiles = 0;
     for (const auto& job : jobs) tiles += job.tiles;
-    const auto workers = count.size() > std::to_string(tiles).size() ? tiles : std::stoi(count);
-    std::cout << "Simulation: " << jobs.size() << " jobs, " << count << " workers\n"
-              << "policy     high mean wait (ms)    normal mean turnaround (ms)\n";
-    for (bool priority : {false, true}) {
-        auto [wait, turnaround] = simulate(workers, priority);
-        std::cout << std::left << std::setw(8) << (priority ? "Priority" : "FIFO") << ' '
-                  << std::fixed << std::setprecision(2) << std::right << std::setw(21) << wait
-                  << ' ' << std::setw(30) << turnaround << '\n';
+    try {
+        const auto workers = !live && count.size() > std::to_string(tiles).size() ? tiles : std::stoi(count);
+        if (live) {
+            if (workers<4) throw std::invalid_argument("live server requires at least 4 workers");
+            std::signal(SIGINT,test_service::on_signal);
+            std::signal(SIGTERM,test_service::on_signal);
+            std::filesystem::current_path(std::filesystem::canonical("/proc/self/exe").parent_path().parent_path());
+        }
+        std::cout << (live?"Live: ":"Simulation: ") << (live?4:jobs.size()) << " jobs, " << count << " workers\n"
+                  << "policy     high mean wait (ms)    normal mean turnaround (ms)\n";
+        for (bool priority : {false, true}) {
+            auto [wait, turnaround] = live?live_run(workers,priority):simulate(workers,priority);
+            std::cout << std::left << std::setw(8) << (priority ? "Priority" : "FIFO") << ' '
+                      << std::fixed << std::setprecision(2) << std::right << std::setw(21) << wait
+                      << ' ' << std::setw(30) << turnaround << '\n';
+        }
+    } catch (const std::exception& e) {
+        std::cerr<<"bench_schedule: "<<e.what()<<'\n';
+        return 1;
     }
 }

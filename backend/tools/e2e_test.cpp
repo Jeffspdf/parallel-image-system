@@ -1,249 +1,43 @@
-#include "../server/json.hpp"
-#include <arpa/inet.h>
-#include <cerrno>
-#include <chrono>
-#include <csignal>
-#include <cstdlib>
-#include <filesystem>
-#include <fstream>
-#include <iostream>
-#include <sstream>
-#include <stdexcept>
-#include <string>
-#include <system_error>
-#include <thread>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include "test_service.hpp"
+#include <future>
+#include <map>
+#include <set>
 
 namespace {
-using pis::Json;
-using pis::Obj;
-using namespace std::chrono_literals;
-namespace fs = std::filesystem;
-using Clock = std::chrono::steady_clock;
-constexpr int port = 18080;
-volatile std::sig_atomic_t interrupted = 0;
-void on_signal(int) { interrupted = 1; }
+using namespace test_service;
 
-void require(bool condition, const std::string& message) {
-    if (!condition) throw std::runtime_error(message);
-}
-
-[[noreturn]] void system_error(const char* operation) {
-    throw std::system_error(errno, std::generic_category(), operation);
-}
-
-class TempDir {
-public:
-    fs::path path;
-    TempDir() {
-        std::string name = (fs::temp_directory_path() / "pis_e2e_XXXXXX").string();
-        if (!mkdtemp(name.data())) system_error("mkdtemp");
-        path = name;
-    }
-    ~TempDir() { std::error_code ec; fs::remove_all(path, ec); }
-};
-
-// Workers inherit the server's private process group. A forced stop reaches
-// them even if the server can no longer run its normal shutdown handler.
-class Child {
-    pid_t pid_ = -1;
-    int status_ = 0;
-public:
-    Child() = default;
-    Child(const Child&) = delete;
-    Child& operator=(const Child&) = delete;
-
-    template<class Exec> void start(Exec exec) {
-        require(pid_ == -1, "child already running");
-        pid_ = fork();
-        if (pid_ < 0) system_error("fork");
-        if (pid_ == 0) {
-            if (setpgid(0, 0) < 0) _exit(126);
-            exec();
-            _exit(127);
+std::set<pid_t> pool(const std::string& admin,pid_t group,const std::set<pid_t>& retired={},
+                     const std::string& busy_job={}) {
+    const auto deadline=Clock::now()+15s;
+    while (Clock::now()<deadline) {
+        std::set<pid_t> pids;
+        auto status=Json::parse(request("GET","/api/cluster/status",admin));
+        for (const auto& w:status.at("workers").array()) {
+            pid_t pid=w.at("pid").integer();
+            if (retired.count(pid) || getpgid(pid)!=group) continue;
+            if (!busy_job.empty() && (w.at("state").str()!="busy" ||
+                "/api/jobs/"+std::to_string(w.at("job_id").integer())!=busy_job)) continue;
+            pids.insert(pid);
         }
-        if (setpgid(pid_, pid_) < 0 && errno != EACCES && errno != ESRCH)
-            system_error("setpgid");
+        if (pids.size()==4 && status.at("workers").array().size()==4) return pids;
+        std::this_thread::sleep_for(10ms);
     }
-
-    pid_t pid() const { return pid_; }
-    bool finished() {
-        pid_t result;
-        do { result = waitpid(pid_, &status_, WNOHANG); } while (result < 0 && errno == EINTR);
-        if (result < 0) system_error("waitpid");
-        if (!result) return false;
-        if (!WIFEXITED(status_) || WEXITSTATUS(status_) != 0) kill(-pid_, SIGKILL);
-        pid_ = -1;
-        return true;
-    }
-
-    void wait_success(const std::string& name, Clock::time_point deadline) {
-        while (!finished()) {
-            require(!interrupted, "interrupted");
-            require(Clock::now() < deadline, name + " timed out");
-            std::this_thread::sleep_for(20ms);
-        }
-        require(WIFEXITED(status_) && WEXITSTATUS(status_) == 0, name + " failed");
-    }
-
-    void shutdown() {
-        if (kill(pid_, SIGTERM) < 0) system_error("terminate server");
-        wait_success("server shutdown", Clock::now() + 10s);
-    }
-
-    ~Child() {
-        if (pid_ <= 0) return;
-        kill(pid_, SIGTERM);
-        const auto deadline = Clock::now() + 5s;
-        while (Clock::now() < deadline) {
-            try { if (finished()) return; } catch (...) { break; }
-            std::this_thread::sleep_for(20ms);
-        }
-        kill(-pid_, SIGKILL);
-        kill(pid_, SIGKILL);
-        while (waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
-    }
-};
-
-struct Socket {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    Socket() { if (fd < 0) system_error("socket"); }
-    ~Socket() { close(fd); }
-    void connect_local() {
-        timeval timeout{15, 0};
-        if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) < 0 ||
-            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout) < 0)
-            system_error("setsockopt");
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        address.sin_port = htons(port);
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof address) < 0)
-            system_error("connect");
-    }
-};
-
-std::string request(const std::string& method, const std::string& path, const std::string& token = {},
-                    int expected = 200, const Json& body = {}) {
-    require(!interrupted, "interrupted");
-    Socket socket;
-    socket.connect_local();
-    std::string data = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1:18080\r\nConnection: close\r\n";
-    if (!token.empty()) data += "Authorization: Bearer " + token + "\r\n";
-    const auto payload = body.null() ? std::string() : body.dump();
-    if (!body.null()) data += "Content-Type: application/json\r\n";
-    data += "Content-Length: " + std::to_string(payload.size()) + "\r\n\r\n" + payload;
-    for (std::size_t sent = 0; sent < data.size();) {
-        auto n = send(socket.fd, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
-        if (n < 0 && errno == EINTR && !interrupted) continue;
-        if (n <= 0) system_error("send");
-        sent += n;
-    }
-    std::string reply;
-    char buf[8192];
-    for (;;) {
-        auto n = recv(socket.fd, buf, sizeof buf, 0);
-        if (n < 0 && errno == EINTR && !interrupted) continue;
-        if (n < 0) system_error("recv");
-        if (!n) break;
-        reply.append(buf, n);
-    }
-    const auto split = reply.find("\r\n\r\n");
-    require(split != reply.npos, path + ": incomplete HTTP response");
-    std::istringstream headers(reply.substr(0, split));
-    std::string version;
-    int status = 0;
-    require(bool(headers >> version >> status) && version == "HTTP/1.1", path + ": bad HTTP status");
-    const auto result = reply.substr(split + 4);
-    const std::string length = "\r\nContent-Length: " + std::to_string(result.size()) + "\r\n";
-    require(reply.find(length) < split, path + ": invalid Content-Length");
-    require(status == expected, method + " " + path + ": expected HTTP " + std::to_string(expected) +
-            ", got " + std::to_string(status));
-    return result;
+    throw std::runtime_error("expected four matching live worker PIDs");
 }
 
-void start_server(Child& server, const fs::path& disk) {
-    // Avoid running acceptance requests against an existing service on this port.
-    try {
-        Socket probe;
-        probe.connect_local();
-        throw std::runtime_error("port 18080 already in use");
-    } catch (const std::system_error& e) {
-        if (e.code().value() != ECONNREFUSED) throw;
-    }
-    server.start([&] {
-        execl("./build/server", "server", "--disk", disk.c_str(), "--workers", "4", "--port",
-              "18080", "--cache-capacity", "128", static_cast<char*>(nullptr));
-    });
-    const auto deadline = Clock::now() + 10s;
-    while (Clock::now() < deadline) {
-        require(!server.finished(), "server exited during startup");
-        try { request("GET", "/"); return; }
-        catch (const std::system_error& e) {
-            if (e.code().value() != ECONNREFUSED) throw;
-        }
-        std::this_thread::sleep_for(150ms);
-    }
-    throw std::runtime_error("server startup timed out");
-}
-
-void write_file(const fs::path& path, const std::string& data) {
-    std::ofstream out(path, std::ios::binary);
-    out.write(data.data(), data.size());
-    out.close();
-    require(bool(out), "cannot write " + path.string());
-}
-
-std::string make_bmp(int width, int height) {
-    int stride = (3 * width + 3) & ~3;
-    std::string bmp(54 + stride * height, '\0');
-    auto put = [&](int offset, unsigned value, int bytes) {
-        for (int i = 0; i < bytes; ++i) bmp[offset + i] = char(value >> (8 * i));
-    };
-    bmp[0] = 'B'; bmp[1] = 'M';
-    put(2, bmp.size(), 4); put(10, 54, 4); put(14, 40, 4);
-    put(18, width, 4); put(22, height, 4); put(26, 1, 2); put(28, 24, 2);
-    put(34, stride * height, 4);
-    for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
-            auto pos = 54 + (height - 1 - y) * stride + 3 * x;
-            bmp[pos] = char((x * 7 + y * 3) % 256);
-            bmp[pos + 1] = char((x * 5 + y * 11) % 256);
-            bmp[pos + 2] = char((x * 13 + y * 2) % 256);
+void check_priority(const Json& events,const std::string& path) {
+    bool submitted=false;
+    for (const auto& event:events.at("events").array()) {
+        auto type=event.at("type").str();
+        if (event.at("job_id").null()) continue;
+        bool ours="/api/jobs/"+std::to_string(event.at("job_id").integer())==path;
+        if (type=="JOB_SUBMIT" && ours) submitted=true;
+        if (submitted && type=="DISPATCH") {
+            require(ours,"first dispatch after high-priority submission was normal");
+            return;
         }
     }
-    return bmp;
-}
-
-std::string base64(const std::string& bytes) {
-    constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    for (std::size_t i = 0; i < bytes.size(); i += 3) {
-        unsigned bits = static_cast<unsigned char>(bytes[i]) << 16;
-        if (i + 1 < bytes.size()) bits |= static_cast<unsigned char>(bytes[i + 1]) << 8;
-        if (i + 2 < bytes.size()) bits |= static_cast<unsigned char>(bytes[i + 2]);
-        out += alphabet[bits >> 18];
-        out += alphabet[(bits >> 12) & 63];
-        out += i + 1 < bytes.size() ? alphabet[(bits >> 6) & 63] : '=';
-        out += i + 2 < bytes.size() ? alphabet[bits & 63] : '=';
-    }
-    return out;
-}
-
-std::string login(const char* name, const char* password) {
-    Obj credentials{{"username", name}, {"password", password}};
-    return Json::parse(request("POST", "/api/login", {}, 200, credentials)).at("token").str();
-}
-
-std::string submit(const std::string& token, const char* filename, const char* operation,
-                   const char* priority, int grid, int delay, const std::string& bmp) {
-    Obj job{{"filename", filename}, {"operation", operation}, {"priority", priority},
-            {"tile_rows", grid}, {"tile_cols", grid}, {"demo_delay_ms", delay}, {"image_base64", base64(bmp)}};
-    auto reply = Json::parse(request("POST", "/api/jobs", token, 201, job));
-    return "/api/jobs/" + std::to_string(reply.at("job_id").integer());
+    throw std::runtime_error("missing high-priority dispatch");
 }
 
 Json recover(pid_t server, const std::string& admin, const std::string& normal, const std::string& high) {
@@ -273,6 +67,7 @@ Json recover(pid_t server, const std::string& admin, const std::string& normal, 
         const auto d2 = Json::parse(request("GET", high, admin));
         if (d1.at("job").at("status").str() == "completed" && d2.at("job").at("status").str() == "completed") {
             require(api_victim && os_victim, "both fault injection paths must trigger");
+            pool(admin,server,{api_victim,os_victim});
             for (auto detail : {&d1, &d2}) {
                 for (const auto& tile : detail->at("tiles").array()) {
                     if (tile.at("retry_count").integer() <= 0) continue;
@@ -304,6 +99,122 @@ void verify(const fs::path& input, const fs::path& output, const char* operation
     verifier.wait_success("verify_serial", Clock::now() + 15s);
 }
 
+void concurrent_jobs(const fs::path& dir,const std::string& user1,const std::string& user2,
+                     const std::string& bmp) {
+    std::promise<void> start;
+    auto gate=start.get_future().share();
+    auto launch=[&](const std::string& token,const char* op) {
+        return std::async(std::launch::async,[&,token,op] {
+            gate.wait();
+            return submit(token,"concurrent.bmp",op,"normal",2,30,bmp);
+        });
+    };
+    auto a=launch(user1,"invert"), b=launch(user2,"blur");
+    start.set_value();
+    auto invert=a.get(), blur=b.get();
+    require(invert!=blur,"concurrent submissions received the same job ID");
+    auto compare=[&](const std::string& path,const std::string& token,const char* op) {
+        wait_job(path,token);
+        auto output=dir/(std::string(op)+".bmp");
+        write_file(output,request("GET",path+"/result",token));
+        verify(dir/"in1.bmp",output,op);
+    };
+    compare(invert,user1,"invert");
+    compare(blur,user2,"blur");
+}
+
+void crash_recovery(Child& server,const fs::path& disk,const fs::path& dir,
+                    const std::string& bmp,std::string& user,std::string& admin) {
+    auto path=submit(user,"crash.bmp","invert","normal",4,600,bmp);
+    auto detail=wait_job(path,user,2);
+    auto completed=detail.at("job").at("completed_tiles").integer();
+    require(completed>=2 && completed<16,"crash must interrupt a partially committed job");
+    std::map<int,std::pair<std::string,std::string>> saved;
+    for (const auto& tile:detail.at("tiles").array()) {
+        if (tile.at("status").str()!="completed") continue;
+        int id=tile.at("tile_id").integer();
+        auto prefix=path+"/tiles/"+std::to_string(id);
+        saved[id]={request("GET",prefix+"/history",user),request("GET",prefix+"/image",user)};
+    }
+    require(saved.size()==size_t(completed),"inconsistent completed tile count");
+    auto last=Json::parse(request("GET",path,user));
+    require(last.at("job").at("completed_tiles").integer()<16,"job finished before crash injection");
+    server.crash();
+    start_server(server,disk);
+    user=login("user1","123456");
+    admin=login("admin","admin123");
+    wait_job(path,user);
+    auto events=Json::parse(request("GET","/api/events?since_id=0",admin));
+    bool resumed=false;
+    for (const auto& e:events.at("events").array()) {
+        if (e.at("type").str()!="DISPATCH" ||
+            "/api/jobs/"+std::to_string(e.at("job_id").integer())!=path) continue;
+        require(!saved.count(e.at("tile_id").integer()),"previously committed tile dispatched again");
+        resumed=true;
+    }
+    require(resumed,"restart did not dispatch any missing tile");
+    for (const auto& [id,prior]:saved) {
+        auto prefix=path+"/tiles/"+std::to_string(id);
+        require(request("GET",prefix+"/history",user)==prior.first &&
+                request("GET",prefix+"/image",user)==prior.second,"committed history or image changed");
+    }
+    write_file(dir/"crash-result.bmp",request("GET",path+"/result",user));
+    verify(dir/"in1.bmp",dir/"crash-result.bmp","invert");
+}
+
+void snapshots(Child& server,const fs::path& disk,const std::string& user,const std::string& admin,
+               const std::string& original,const std::string& output,const std::string& bmp) {
+    const auto path=disk.string()+".bak";
+    auto status=[&]{ return Json::parse(request("GET","/api/cluster/status",admin)); };
+    auto before=status();
+    require(before.at("policy").str()=="priority" && before.at("fs_stats").at("has_backup").dump()=="false"
+            && before.at("fs_stats").at("backup_generation").null(),"initial cluster metadata");
+    request("POST","/api/fs/backup",user,403);
+    request("POST","/api/fs/restore",user,403);
+    request("POST","/api/fs/restore",admin,404);
+    write_file(path,"truncated");
+    request("POST","/api/fs/restore",admin,400);
+    auto count=Json::parse(request("GET","/api/jobs",admin)).at("jobs").array().size();
+    auto backup=Json::parse(request("POST","/api/fs/backup",admin));
+    auto gen=backup.at("generation").number();
+    require(backup.at("backup_path").str()==path && backup.at("size_bytes").number()==67108864 &&
+            fs::file_size(path)==67108864 && backup.at("timestamp_ms").number()>0,"backup response");
+    auto stats=status().at("fs_stats");
+    require(stats.at("generation").number()==gen && stats.at("has_backup").dump()=="true" &&
+            stats.at("backup_path").str()==path && stats.at("backup_generation").number()==gen,"backup status");
+    auto late=submit(user,"rollback.bmp","blur","normal",4,1000,bmp);
+    auto retired=pool(admin,server.pid(),{},late);
+    // A rejected restore while all slots are busy must preserve the queue,
+    // the original worker PIDs and the ability to complete queued tiles.
+    std::fstream corrupt(path,std::ios::binary|std::ios::in|std::ios::out);
+    corrupt.exceptions(std::ios::badbit|std::ios::failbit);
+    corrupt.seekg(-1,std::ios::end);
+    const char saved=char(corrupt.get());
+    corrupt.seekp(-1,std::ios::end);
+    corrupt.put(char(saved^1)).flush();
+    request("POST","/api/fs/restore",admin,400);
+    require(pool(admin,server.pid())==retired,"rejected restore replaced live workers");
+    wait_job(late,user,5); // four initial tiles plus at least one formerly queued tile
+    corrupt.seekp(-1,std::ios::end);
+    corrupt.put(saved);
+    corrupt.close();
+    auto restored=Json::parse(request("POST","/api/fs/restore",admin));
+    require(restored.at("restored_from").str()==path && restored.at("generation").number()==gen &&
+            restored.at("restored_jobs").number()==int64_t(count),"restore response");
+    pool(admin,server.pid(),retired);
+    request("GET",late,admin,404);
+    auto job=Json::parse(request("GET",original,user));
+    require(job.at("job").at("status").str()=="completed" && request("GET",original+"/result",user)==output,
+            "rollback changed completed job");
+    auto events=Json::parse(request("GET","/api/events?since_id=0",admin));
+    bool backed=false,rolled_back=false;
+    for (const auto& e:events.at("events").array()) {
+        if (e.at("type").str()=="FS_BACKUP") backed=true;
+        if (e.at("type").str()=="FS_RESTORE" && backed) rolled_back=true;
+    }
+    require(rolled_back,"missing backup/restore events");
+}
+
 void run() {
     fs::current_path(fs::canonical("/proc/self/exe").parent_path().parent_path());
     if (!fs::exists("build/server") || !fs::exists("build/verify_serial")) {
@@ -314,10 +225,10 @@ void run() {
     TempDir tmp;
     const auto disk = tmp.path / "e2e_disk.img";
     Child server;
-    std::cout << "[1/6] Starting server on port 18080\n";
+    std::cout << "[1/10] Starting server on a private loopback port\n";
     start_server(server, disk);
 
-    std::cout << "[2/6] Testing multi-user login and RBAC\n";
+    std::cout << "[2/10] Testing multi-user login and RBAC\n";
     auto user1 = login("user1", "123456");
     auto user2 = login("user2", "123456");
     auto admin = login("admin", "admin123");
@@ -326,16 +237,16 @@ void run() {
     write_file(tmp.path / "in1.bmp", bmp1);
     write_file(tmp.path / "in2.bmp", bmp2);
 
-    std::cout << "[3/6] Submitting normal blur and high grayscale jobs\n";
+    std::cout << "[3/10] Submitting normal blur and high grayscale jobs\n";
     auto normal = submit(user1, "normal_blur.bmp", "blur", "normal", 4, 350, bmp1);
     request("GET", normal, user2, 403);
-    std::this_thread::sleep_for(200ms);
+    pool(admin,server.pid(),{},normal);
     auto high = submit(user2, "high_gray.bmp", "grayscale", "high", 2, 150, bmp2);
 
-    std::cout << "[4/6] Injecting faults and checking retry history\n";
+    std::cout << "[4/10] Injecting faults and checking retry history\n";
     auto history = recover(server.pid(), admin, normal, high);
 
-    std::cout << "[5/6] Verifying pixel-exact outputs\n";
+    std::cout << "[5/10] Verifying pixel-exact outputs\n";
     auto out1 = request("GET", normal + "/result", user1);
     auto out2 = request("GET", high + "/result", user2);
     write_file(tmp.path / "out1.bmp", out1);
@@ -343,14 +254,27 @@ void run() {
     verify(tmp.path / "in1.bmp", tmp.path / "out1.bmp", "blur");
     verify(tmp.path / "in2.bmp", tmp.path / "out2.bmp", "grayscale");
     auto events = Json::parse(request("GET", "/api/events?since_id=0", admin));
+    check_priority(events,high);
     Json log = Obj{{"sample_tile_history", history}, {"events", events.at("events")}};
     write_file("docs/fault_recovery_log.json", log.dump() + "\n");
 
-    std::cout << "[6/6] Checking persistence across a clean restart\n";
+    std::cout << "[6/10] Checking persistence across a clean restart\n";
     server.shutdown();
     start_server(server, disk);
     user1 = login("user1", "123456");
     require(request("GET", normal + "/result", user1) == out1, "persisted output.bmp differs after restart");
+    user2=login("user2","123456");
+    admin=login("admin","admin123");
+    std::cout<<"[7/10] Concurrent user submissions and serial pixel checks\n";
+    concurrent_jobs(tmp.path,user1,user2,bmp1);
+    std::cout<<"[8/10] SIGKILL server, retain tile histories and finish missing tiles\n";
+    crash_recovery(server,disk,tmp.path,bmp1,user1,admin);
+    std::cout<<"[9/10] Online backup, busy-worker rollback and RBAC\n";
+    snapshots(server,disk,user1,admin,normal,out1,bmp1);
+    std::cout<<"[10/10] HTTP 507 for input + tiles + output exceeding available blocks\n";
+    submit(user1,"too-large.bmp","invert","normal",4,0,make_bmp(2800,2800),507);
+    require(request("GET",normal+"/result",user1)==out1,"HTTP 507 changed an existing job");
+    pool(admin,server.pid());
     server.shutdown();
 }
 }

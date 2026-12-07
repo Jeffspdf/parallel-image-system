@@ -1,6 +1,7 @@
 (() => {
   const state = {
     sessionEpoch: 0,
+    cacheEpoch: 0,
     offlinePreview: false,
     token: null,
     username: null,
@@ -238,13 +239,24 @@
 
     const isAdmin = state.role === "admin";
     $("kpi-strip").classList.toggle("hidden", !isAdmin);
+    $("admin-ops-bar").classList.toggle("hidden", !isAdmin);
     $("admin-workers-card").classList.toggle("hidden", !isAdmin);
     $("admin-queue-card").classList.toggle("hidden", !isAdmin);
     $("events-title").textContent = isAdmin ? "调度与故障事件流 (全局)" : "我的作业事件流";
   }
 
+  let toastTimer = null;
+  function showToast(msg, isError = false) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.className = isError ? "toast is-error" : "toast";
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 3600);
+  }
+
   function logout() {
     state.sessionEpoch++;
+    state.cacheEpoch++;
     state.offlinePreview = false;
     if (state.pollTimer) clearInterval(state.pollTimer);
     state.pollTimer = null;
@@ -267,6 +279,9 @@
     $("q-high-list").innerHTML = "";
     $("q-normal-list").innerHTML = "";
     $("events-list").innerHTML = "";
+    $("policy-badge").textContent = "调度策略：Priority";
+    $("backup-status").textContent = "磁盘快照：尚未创建备份";
+    $("fs-restore-btn").disabled = true;
     showLogin();
   }
 
@@ -467,12 +482,14 @@
     });
   }
 
-  async function loadTileBmp(jobId, tileId) {
-    const key = `${jobId}:${tileId}`;
+  async function loadTileBmp(job, tile) {
+    const cacheEpoch = state.cacheEpoch;
+    const key = `${job.created_at_ms || 0}:${job.job_id}:${tile.tile_id}:${tile.current_attempt_id || 0}`;
     if (state.tileImageCache.has(key)) return state.tileImageCache.get(key);
-    const res = await apiFetch(`/api/jobs/${jobId}/tiles/${tileId}/image`);
+    const res = await apiFetch(`/api/jobs/${job.job_id}/tiles/${tile.tile_id}/image`);
     if (!res.ok) return null;
     const blob = await res.blob();
+    if (cacheEpoch !== state.cacheEpoch) return null;
     const url = URL.createObjectURL(blob);
     state.tileImageCache.set(key, url);
     return url;
@@ -505,7 +522,7 @@
 
       if (tile.status === "completed") {
         const img = document.createElement("img");
-        loadTileBmp(job.job_id, tile.tile_id).then((url) => {
+        loadTileBmp(job, tile).then((url) => {
           if (url) img.src = url;
         });
         cell.appendChild(img);
@@ -654,8 +671,69 @@
       $("kpi-cache-rate").textContent = hitPct !== null ? `${hitPct}%` : "-";
       $("kpi-cache-sub").textContent = `${fs.cache_hits || 0} / ${totalAccess} 次 (容量 ${fs.cache_capacity || 0} 块)`;
       $("kpi-cache-bar").style.width = `${hitPct !== null ? Math.min(100, Number(hitPct)) : 0}%`;
+
+      const policyLabel = data.policy === "fifo" ? "FIFO (先来先服务)" : "Priority (非抢占高优)";
+      $("policy-badge").textContent = `调度策略：${policyLabel}`;
+      const genText = fs.generation != null ? `当前盘 Gen #${fs.generation}` : "SimFS";
+      if (fs.has_backup) {
+        const bakGen = fs.backup_generation != null ? `Gen #${fs.backup_generation}` : "一致镜像";
+        $("backup-status").textContent = `${genText} · 已备份 (${bakGen} · ${fs.backup_path || "disk.img.bak"})`;
+        $("fs-restore-btn").disabled = false;
+      } else {
+        $("backup-status").textContent = `${genText} · 尚未创建整盘备份`;
+        $("fs-restore-btn").disabled = true;
+      }
     }
   }
+
+  $("fs-backup-btn").addEventListener("click", async () => {
+    if (state.offlinePreview) {
+      showToast("本地预览模式：已模拟创建整盘一致性快照 (Gen #12)");
+      return;
+    }
+    const btn = $("fs-backup-btn");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/fs/backup", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "备份失败");
+      showToast(`整盘备份成功：${data.backup_path} (Gen #${data.generation})`);
+      await refreshAll();
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("fs-restore-btn").addEventListener("click", async () => {
+    if (state.offlinePreview) {
+      showToast("本地预览模式：已模拟从备份恢复磁盘与作业目录");
+      return;
+    }
+    if (!confirm("确认从最近一次整盘快照恢复 SimFS 磁盘？恢复后将重载备份时刻的全部作业与结果图。")) {
+      return;
+    }
+    const btn = $("fs-restore-btn");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/fs/restore", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "恢复失败");
+      state.cacheEpoch++;
+      state.tileImageCache.forEach((url) => URL.revokeObjectURL(url));
+      state.tileImageCache.clear();
+      state.selectedJobId = null;
+      state.selectedTileId = null;
+      resetGanttState();
+      showToast(`整盘恢复成功：已回到 Gen #${data.generation}，重载 ${data.restored_jobs} 个作业`);
+      await refreshAll();
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      await refreshAll();
+    }
+  });
 
   function ingestEventForGantt(ev) {
     const pid = ev.worker_pid;
@@ -820,6 +898,9 @@
     $("kpi-cache-rate").textContent = "88.5%";
     $("kpi-cache-sub").textContent = "1420 / 1605 次 (容量 256 块)";
     $("kpi-cache-bar").style.width = "88.5%";
+    $("policy-badge").textContent = "调度策略：Priority (非抢占高优)";
+    $("backup-status").textContent = "当前盘 Gen #12 · 已备份 (Gen #12 · disk.img.bak)";
+    $("fs-restore-btn").disabled = false;
 
     // Jobs list
     $("jobs-list").innerHTML = `
