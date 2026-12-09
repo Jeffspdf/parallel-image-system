@@ -167,6 +167,7 @@ html, body {
 .text-danger { color: var(--g-red); font-weight: 500; }
 
 .job-actions {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -433,13 +434,14 @@ input:focus, select:focus {
 }
 
 .kpi-value {
+  white-space: nowrap;
   font-size: 30px;
   font-weight: 500;
   letter-spacing: -0.03em;
   line-height: 1.1;
   color: var(--ink);
 }
-.kpi-sub { font-size: 12px; color: var(--muted); }
+.kpi-sub { font-size: 12px; color: var(--muted); min-width: 0; text-align: right; }
 
 .kpi-dots { display: flex; gap: 8px; height: 10px; align-items: center; }
 .kpi-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--surface-3); }
@@ -664,11 +666,13 @@ input:focus, select:focus {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-height: 0;
   max-height: 420px;
   overflow-y: auto;
 }
 
 .job-item {
+  flex: 0 0 auto;
   position: relative;
   padding: 13px 15px 13px 18px;
   border-radius: var(--radius-md);
@@ -702,7 +706,7 @@ input:focus, select:focus {
   font-weight: 500;
   color: var(--ink);
 }
-.job-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .job-sub {
   margin-top: 6px;
@@ -711,6 +715,14 @@ input:focus, select:focus {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
+}
+.job-meta-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .progress-bar {
@@ -982,6 +994,7 @@ input:focus, select:focus {
 .history-steps { display: flex; flex-direction: column; gap: 10px; }
 
 .step-card {
+  flex: 0 0 auto;
   display: grid;
   grid-template-columns: 32px 1fr auto;
   align-items: center;
@@ -1022,6 +1035,7 @@ input:focus, select:focus {
 .workers-list { display: flex; flex-direction: column; gap: 10px; }
 
 .worker-row {
+  flex: 0 0 auto;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -1088,6 +1102,7 @@ input:focus, select:focus {
 }
 
 .event-item {
+  flex: 0 0 auto;
   padding: 11px 14px;
   border-radius: var(--radius-sm);
   background: var(--bg);

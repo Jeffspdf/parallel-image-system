@@ -58,6 +58,13 @@
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   }
 
+  function fmtShortDateTime(ms) {
+    if (!ms) return "";
+    const d = new Date(ms);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
   function updateConnectionUI() {
     const pill = $("conn-pill");
     const text = $("conn-text");
@@ -612,16 +619,19 @@
       const pct = job.total_tiles > 0 ? Math.round((job.completed_tiles / job.total_tiles) * 100) : 0;
       const canDelete = job.status === "completed" || job.status === "failed";
       const opText = OP_TEXT[job.operation] || job.operation;
+      const shortTime = fmtShortDateTime(job.created_at_ms);
+      const fullTime = job.created_at_ms ? `提交时间 ${fmtDateTime(job.created_at_ms)}` : "";
+      const metaText = `${job.owner} · ${opText} (${job.tile_rows}×${job.tile_cols})${shortTime ? ` · ${shortTime}` : ""}`;
       div.innerHTML = `
         <div class="job-top">
-          <span class="job-name">#${escapeHtml(job.job_id)} ${escapeHtml(job.filename)}</span>
+          <span class="job-name" title="#${escapeHtml(job.job_id)} ${escapeHtml(job.filename)}">#${escapeHtml(job.job_id)} ${escapeHtml(job.filename)}</span>
           <div class="job-actions">
             <span class="tag tag-${escapeHtml(job.priority)}">${job.priority === "high" ? "★ 高优" : "普通"}</span>
             ${canDelete ? `<button type="button" class="btn-mini-del" data-del="${escapeHtml(job.job_id)}" title="删除该作业并回收磁盘空间">删除</button>` : ""}
           </div>
         </div>
         <div class="job-sub">
-          <span>${escapeHtml(job.owner)} · ${escapeHtml(opText)} (${escapeHtml(job.tile_rows)}×${escapeHtml(job.tile_cols)})</span>
+          <span class="job-meta-text" title="${escapeHtml(metaText)}${fullTime ? ` (${escapeHtml(fullTime)})` : ""}">${escapeHtml(metaText)}</span>
           <span class="tag tag-${escapeHtml(job.status)}">${escapeHtml(jobStatusLabel(job.status))} · ${escapeHtml(job.completed_tiles)}/${escapeHtml(job.total_tiles)}</span>
         </div>
         <div class="progress-bar">
@@ -776,12 +786,15 @@
       const busyText = w.state === "busy"
         ? `作业 #${escapeHtml(w.job_id)} · 图块 #${escapeHtml(w.tile_id)} (尝试 #${escapeHtml(w.attempt_id)})`
         : "空闲等待任务";
+      row.title = w.state === "busy"
+        ? `作业 #${w.job_id}，图块 #${w.tile_id}，尝试 #${w.attempt_id}，PID ${w.pid}`
+        : `Worker PID ${w.pid}（空闲等待任务）`;
       row.innerHTML = `
         <div class="worker-info">
           <span class="worker-dot ${w.state === "busy" ? "busy" : "idle"}"></span>
           <div style="min-width:0">
             <div class="worker-title">PID ${escapeHtml(w.pid)}</div>
-            <div class="worker-sub">${busyText}</div>
+            <div class="worker-sub" title="${escapeHtml(row.title)}">${busyText}</div>
           </div>
         </div>
       `;
@@ -1167,15 +1180,16 @@
     $("fs-restore-btn").disabled = false;
 
     // Jobs list (newest first)
+    const previewTime = fmtShortDateTime(baseT);
     $("jobs-list").innerHTML = `
       <div class="job-item prio-high">
-        <div class="job-top"><span class="job-name">#2 campus_aerial.bmp</span><span class="tag tag-high">★ 高优</span></div>
-        <div class="job-sub"><span>admin · 3×3 模糊 (2×2)</span><span class="tag tag-completed">已完成 · 4/4</span></div>
+        <div class="job-top"><span class="job-name" title="#2 campus_aerial.bmp">#2 campus_aerial.bmp</span><div class="job-actions"><span class="tag tag-high">★ 高优</span></div></div>
+        <div class="job-sub"><span class="job-meta-text" title="admin · 3×3 模糊 (2×2) · ${previewTime}">admin · 3×3 模糊 (2×2) · ${previewTime}</span><span class="tag tag-completed">已完成 · 4/4</span></div>
         <div class="progress-bar"><div class="progress-fill done" style="width:100%"></div></div>
       </div>
       <div class="job-item prio-normal active">
-        <div class="job-top"><span class="job-name">#1 demo_pattern_480x320.bmp</span><span class="tag tag-normal">普通</span></div>
-        <div class="job-sub"><span>user1 · 灰度化 (4×4)</span><span class="tag tag-running">执行中 · 10/16</span></div>
+        <div class="job-top"><span class="job-name" title="#1 demo_pattern_480x320.bmp">#1 demo_pattern_480x320.bmp</span><div class="job-actions"><span class="tag tag-normal">普通</span></div></div>
+        <div class="job-sub"><span class="job-meta-text" title="user1 · 灰度化 (4×4) · ${previewTime}">user1 · 灰度化 (4×4) · ${previewTime}</span><span class="tag tag-running">执行中 · 10/16</span></div>
         <div class="progress-bar"><div class="progress-fill" style="width:62%"></div></div>
       </div>
     `;
