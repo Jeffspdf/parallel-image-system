@@ -262,14 +262,13 @@ Json Scheduler::cluster(const User& u) {
               {"total_blocks",total_blocks},{"cache_capacity",s.cache.capacity},{"cache_hits",s.cache.hits},
               {"cache_misses",s.cache.misses}};
     const auto path=fs_.default_backup_path();
-    std::optional<uint64_t> gen;
-    bool exists=true;
-    try { gen=fs_.inspect_backup(path); exists=gen.has_value(); }
-    catch (const std::invalid_argument&) { /* Present, but no readable generation. */ }
+    auto backup=fs_.inspect_backup_info(path);
     stats["generation"]=fs_.generation();
-    stats["has_backup"]=exists;
+    stats["has_backup"]=backup.timestamp_ms.has_value();
+    stats["backup_valid"]=backup.generation.has_value();
+    stats["backup_timestamp_ms"]=backup.timestamp_ms?Json(*backup.timestamp_ms):Json(nullptr);
     stats["backup_path"]=path;
-    stats["backup_generation"]=gen?Json(*gen):Json(nullptr);
+    stats["backup_generation"]=backup.generation?Json(*backup.generation):Json(nullptr);
     return Obj{{"policy",policy_},{"ready_queue",Obj{{"high",queue(high_)},{"normal",queue(normal_)}}},
                {"workers",std::move(workers)},{"fs_stats",std::move(stats)}};
 }

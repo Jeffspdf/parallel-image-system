@@ -111,6 +111,14 @@ Authenticated endpoints require header: `Authorization: Bearer <token>`.
   - Returns `200` with `Content-Type: image/bmp` (the processed tile BMP, once `completed`).
 - `GET /api/jobs/{job_id}/result`
   - Returns `200` with `Content-Type: image/bmp` (stitched final image, only when job `status == "completed"`, else `409`).
+- `DELETE /api/jobs/{job_id}` (user can delete own job; admin can delete any job; `403` otherwise)
+  - Optional query `?created_at_ms=<ms>`: if provided and different from the current job's `created_at_ms`, returns `409` to prevent deleting a reused ID across snapshot restores.
+  - Only jobs with `status == "completed"` or `"failed"` may be deleted (`409` if `queued` or `running`).
+  - Removes `/jobs/{job_id}/` (input, tiles, meta, output) from SimFS, frees disk blocks and inodes, removes in-memory job, and records a `JOB_DELETE` event.
+  - Response `200`: `{"deleted_job_id": 1}`
+- `POST /api/jobs/cleanup` (admin only, `403` for normal user)
+  - Deletes all jobs currently in `completed` or `failed` status from SimFS and memory, leaving `queued`/`running` jobs untouched, and records `JOB_DELETE` events.
+  - Response `200`: `{"deleted_count": 3, "deleted_job_ids": [1, 2, 3]}`
 - `GET /api/jobs/{job_id}/tiles/{tile_id}/history`
   - Response `200`:
     ```json
@@ -166,8 +174,10 @@ Authenticated endpoints require header: `Authorization: Bearer <token>`.
         "cache_misses": 128,
         "generation": 12,
         "has_backup": true,
+        "backup_valid": true,
         "backup_path": "disk.img.bak",
-        "backup_generation": 12
+        "backup_generation": 12,
+        "backup_timestamp_ms": 1733220005000
       },
       "policy": "priority"
     }
@@ -191,7 +201,7 @@ Authenticated endpoints require header: `Authorization: Bearer <token>`.
       ]
     }
     ```
-  - `type`: `"JOB_SUBMIT" | "DISPATCH" | "TILE_COMPLETE" | "WORKER_EXIT" | "REQUEUE" | "WORKER_SPAWN" | "JOB_COMPLETE" | "FS_BACKUP" | "FS_RESTORE"`
+  - `type`: `"JOB_SUBMIT" | "DISPATCH" | "TILE_COMPLETE" | "WORKER_EXIT" | "REQUEUE" | "WORKER_SPAWN" | "JOB_COMPLETE" | "JOB_DELETE" | "FS_BACKUP" | "FS_RESTORE"`
 - `POST /api/workers/{pid}/kill` (admin only, `403` for normal user)
   - Sends `SIGKILL` to `pid` (if it is an active managed worker).
   - Response `200`: `{"killed_pid": 12345}`

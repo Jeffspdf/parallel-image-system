@@ -14,6 +14,7 @@ struct CacheStats { size_t capacity; uint64_t hits, misses; };
 class BackupImage {
     int fd_;
 public:
+    void verify_checksum(int copy_fd=-1) const;
     explicit BackupImage(const std::string& path);
     ~BackupImage();
     BackupImage(const BackupImage&) = delete;

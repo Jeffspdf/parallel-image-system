@@ -5,12 +5,21 @@
 #include <functional>
 #include <optional>
 #include <vector>
+#include <tuple>
 
 namespace pis {
 struct Stat { bool directory; uint32_t size; };
 struct FsStats { uint32_t free_blocks, free_inodes; CacheStats cache; };
 
+struct BackupInfo {
+    std::optional<int64_t> timestamp_ms;
+    std::optional<uint64_t> generation;
+};
+
 class SimFS {
+    using BackupKey=std::tuple<uint64_t,uint64_t,int64_t,int64_t,int64_t>; // device, inode, size, mtime sec/nsec
+    std::optional<BackupKey> backup_key_;
+    BackupInfo cached_backup_;
     Device disk_;
     std::mutex mutex_;
     int active_ = 1;
@@ -39,6 +48,7 @@ public:
     FsStats stats();
     std::string default_backup_path() const { return disk_.path()+".bak"; }
     uint64_t generation();
+    BackupInfo inspect_backup_info(const std::string& path);
     std::optional<uint64_t> inspect_backup(const std::string& path);
     uint64_t backup(const std::string& dst_path);
     uint64_t restore_from(const std::string& src_path);

@@ -2,6 +2,7 @@
 #include <future>
 #include <map>
 #include <set>
+#include <sys/stat.h>
 
 namespace {
 using namespace test_service;
@@ -162,12 +163,49 @@ void crash_recovery(Child& server,const fs::path& disk,const fs::path& dir,
     verify(dir/"in1.bmp",dir/"crash-result.bmp","invert");
 }
 
+int64_t mtime_ms(const std::string& path) {
+    struct stat st{};
+    if (::stat(path.c_str(),&st)<0) system_error("stat backup");
+    return int64_t(st.st_mtim.tv_sec)*1000+st.st_mtim.tv_nsec/1000000;
+}
+
+void check_deletion(const std::string& path,const std::string& owner,const std::string& admin) {
+    auto jobs=Json::parse(request("GET","/api/jobs",admin));
+    std::set<int> remaining;
+    int deleted_id=Json::parse(request("GET",path,owner)).at("job").at("job_id").integer();
+    for (const auto& job:jobs.at("jobs").array())
+        if (job.at("job_id").integer()!=deleted_id) remaining.insert(job.at("job_id").integer());
+    auto stats=[&]{return Json::parse(request("GET","/api/cluster/status",admin)).at("fs_stats");};
+    auto before=stats();
+    auto response=Json::parse(request("DELETE",path,owner));
+    require(response.at("deleted_job_id").integer()==deleted_id,"incorrect deleted ID");
+    for (const auto suffix:{"","/result","/tiles/0/image","/tiles/0/history"})
+        request("GET",path+suffix,owner,404);
+    request("DELETE",path,owner,404);
+    auto after=stats();
+    require(after.at("free_blocks").number()>=before.at("free_blocks").number()+10,"job blocks not reclaimed");
+    auto cleaned=Json::parse(request("POST","/api/jobs/cleanup",admin));
+    require(!remaining.empty() && cleaned.at("deleted_count").number()==int64_t(remaining.size()),
+            "incorrect cleanup count");
+    for (const auto& id:cleaned.at("deleted_job_ids").array())
+        require(remaining.erase(id.integer())==1,"unexpected cleanup ID");
+    require(remaining.empty() && Json::parse(request("GET","/api/jobs",admin)).at("jobs").array().empty(),
+            "cleanup left jobs behind");
+    auto events=Json::parse(request("GET","/api/events?since_id=0",owner));
+    for (const auto& e:events.at("events").array())
+        if (e.at("type").str()=="JOB_DELETE" && e.at("job_id").integer()==deleted_id &&
+            e.at("priority").str()=="normal") return;
+    throw std::runtime_error("missing owner-visible JOB_DELETE event");
+}
+
 void snapshots(Child& server,const fs::path& disk,const std::string& user,const std::string& admin,
                const std::string& original,const std::string& output,const std::string& bmp) {
     const auto path=disk.string()+".bak";
     auto status=[&]{ return Json::parse(request("GET","/api/cluster/status",admin)); };
     auto before=status();
     require(before.at("policy").str()=="priority" && before.at("fs_stats").at("has_backup").dump()=="false"
+            && before.at("fs_stats").at("backup_valid").dump()=="false"
+            && before.at("fs_stats").at("backup_timestamp_ms").null()
             && before.at("fs_stats").at("backup_generation").null(),"initial cluster metadata");
     request("POST","/api/fs/backup",user,403);
     request("POST","/api/fs/restore",user,403);
@@ -181,6 +219,7 @@ void snapshots(Child& server,const fs::path& disk,const std::string& user,const 
             fs::file_size(path)==67108864 && backup.at("timestamp_ms").number()>0,"backup response");
     auto stats=status().at("fs_stats");
     require(stats.at("generation").number()==gen && stats.at("has_backup").dump()=="true" &&
+            stats.at("backup_valid").dump()=="true" && stats.at("backup_timestamp_ms").number()==mtime_ms(path) &&
             stats.at("backup_path").str()==path && stats.at("backup_generation").number()==gen,"backup status");
     auto late=submit(user,"rollback.bmp","blur","normal",4,1000,bmp);
     auto retired=pool(admin,server.pid(),{},late);
@@ -192,12 +231,17 @@ void snapshots(Child& server,const fs::path& disk,const std::string& user,const 
     const char saved=char(corrupt.get());
     corrupt.seekp(-1,std::ios::end);
     corrupt.put(char(saved^1)).flush();
+    auto damaged=status().at("fs_stats");
+    require(damaged.at("has_backup").dump()=="true" && damaged.at("backup_valid").dump()=="false" &&
+            damaged.at("backup_generation").null() && damaged.at("backup_timestamp_ms").number()==mtime_ms(path),
+            "same-size corrupt backup reported incorrectly");
     request("POST","/api/fs/restore",admin,400);
     require(pool(admin,server.pid())==retired,"rejected restore replaced live workers");
     wait_job(late,user,5); // four initial tiles plus at least one formerly queued tile
     corrupt.seekp(-1,std::ios::end);
     corrupt.put(saved);
     corrupt.close();
+    require(status().at("fs_stats").at("backup_valid").dump()=="true","repaired backup still invalid");
     auto restored=Json::parse(request("POST","/api/fs/restore",admin));
     require(restored.at("restored_from").str()==path && restored.at("generation").number()==gen &&
             restored.at("restored_jobs").number()==int64_t(count),"restore response");
@@ -241,12 +285,15 @@ void run() {
     auto normal = submit(user1, "normal_blur.bmp", "blur", "normal", 4, 350, bmp1);
     request("GET", normal, user2, 403);
     pool(admin,server.pid(),{},normal);
+    request("DELETE",normal,user1,409);
     auto high = submit(user2, "high_gray.bmp", "grayscale", "high", 2, 150, bmp2);
 
     std::cout << "[4/10] Injecting faults and checking retry history\n";
     auto history = recover(server.pid(), admin, normal, high);
 
     std::cout << "[5/10] Verifying pixel-exact outputs\n";
+    request("DELETE",normal,user2,403);
+    request("POST","/api/jobs/cleanup",user1,403);
     auto out1 = request("GET", normal + "/result", user1);
     auto out2 = request("GET", high + "/result", user2);
     write_file(tmp.path / "out1.bmp", out1);
@@ -274,6 +321,7 @@ void run() {
     std::cout<<"[10/10] HTTP 507 for input + tiles + output exceeding available blocks\n";
     submit(user1,"too-large.bmp","invert","normal",4,0,make_bmp(2800,2800),507);
     require(request("GET",normal+"/result",user1)==out1,"HTTP 507 changed an existing job");
+    check_deletion(normal,user1,admin);
     pool(admin,server.pid());
     server.shutdown();
 }

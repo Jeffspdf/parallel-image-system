@@ -25,9 +25,9 @@
       </div>
     </div>
     <div id="user-bar" class="user-bar hidden">
-      <div class="live-pill">
+      <div id="conn-pill" class="live-pill">
         <span class="pulse-dot"></span>
-        <span>实时同步</span>
+        <span id="conn-text">实时同步</span>
       </div>
       <span id="user-badge" class="user-pill"></span>
       <button id="logout-btn" class="btn btn-ghost small">退出登录</button>
@@ -86,6 +86,12 @@
 
   <!-- 主工作台 -->
   <div id="app-view" class="app-shell hidden">
+    <!-- 离线预览模式醒目水印横幅 -->
+    <div id="preview-banner" class="preview-banner hidden">
+      <span>⚠ 界面预览模式 · 非真实运行数据（当前展示静态演示数据，不会连接 Linux 服务端）</span>
+      <button type="button" id="exit-preview-btn" class="btn btn-ghost small">返回真实登录</button>
+    </div>
+
     <!-- 顶部 4 格 KPI 遥测条 -->
     <section id="kpi-strip" class="kpi-strip hidden">
       <div class="kpi-card">
@@ -207,8 +213,11 @@
 
         <section class="panel">
           <div class="panel-head">
-            <h2>作业列表</h2>
-            <button id="refresh-jobs-btn" class="btn btn-ghost small">刷新</button>
+            <h2 title="作业编号为系统全局递增 ID，普通用户仅展示本人作业">作业列表 <span class="badge-subtle">全局 ID</span></h2>
+            <div class="head-actions">
+              <button id="cleanup-jobs-btn" class="btn btn-danger small hidden" title="删除全部已完成或失败的作业并释放 SimFS 磁盘空间">清空已完成</button>
+              <button id="refresh-jobs-btn" class="btn btn-ghost small">刷新</button>
+            </div>
           </div>
           <div id="jobs-list" class="jobs-list"></div>
         </section>
@@ -246,16 +255,20 @@
         <section class="panel">
           <div class="panel-head">
             <div>
-              <h2>进程并行时间线 <span class="badge-subtle">Worker PID Gantt</span></h2>
-              <p class="muted subtitle-line">横轴实时呈现并行计算、高优插队与故障重派；点击任务条即可定位单块历史</p>
+              <h2><span id="gantt-title">进程并行时间线</span> <span class="badge-subtle">Worker PID Gantt</span></h2>
+              <p id="gantt-subtitle" class="muted subtitle-line">实时事件仅覆盖当前服务进程；作业结果与图块尝试记录已持久化至 SimFS</p>
             </div>
             <div class="canvas-tools">
+              <div class="segmented compact-seg" id="gantt-scope-group">
+                <button type="button" class="seg-btn active" data-scope="current">当前作业</button>
+                <button type="button" class="seg-btn" data-scope="all">全部作业</button>
+              </div>
               <div class="legend">
                 <span class="leg-item"><i class="dot gantt-normal"></i>普通</span>
                 <span class="leg-item"><i class="dot gantt-high"></i>高优 ★</span>
                 <span class="leg-item"><i class="dot gantt-killed"></i>被杀中断</span>
               </div>
-              <button id="clear-timeline-btn" class="btn btn-ghost small">清空</button>
+              <button id="clear-timeline-btn" class="btn btn-ghost small" title="仅隐藏当前页面中的任务条，不会删除作业和后端记录">隐藏现有任务条</button>
             </div>
           </div>
           <div id="gantt-timeline" class="gantt-box muted small">
@@ -303,7 +316,7 @@
             <section class="panel events-panel">
               <div class="panel-head">
                 <h2 id="events-title">调度与故障事件流</h2>
-                <button id="clear-events-btn" class="btn btn-ghost small">清屏</button>
+                <button id="clear-events-btn" class="btn btn-ghost small" title="仅清空页面显示，不会删除作业和后端记录">清空事件显示</button>
               </div>
               <div id="events-list" class="events-list"></div>
             </section>

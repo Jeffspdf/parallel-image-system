@@ -127,6 +127,21 @@ int publish(const std::string& tmp,const std::string& dst) {
     return err;
 }
 }
+void BackupImage::verify_checksum(int copy_fd) const {
+    Block header=read(0);
+    if (std::memcmp(header.data()+marker_offset,marker,8))
+        throw std::invalid_argument("backup has no whole-image checksum");
+    if (copy_fd>=0) write_block(copy_fd,0,header);
+    uint64_t expected=u32(header.data()+crc_offset) | (uint64_t(u32(header.data()+crc_offset+4))<<32);
+    std::memset(header.data()+crc_offset,0,8);
+    uint64_t crc=update_crc(0,header);
+    for (uint32_t id=1;id<total_blocks;++id) {
+        auto page=read(id);
+        crc=update_crc(crc,page);
+        if (copy_fd>=0) write_block(copy_fd,id,page);
+    }
+    if (crc!=expected) throw std::invalid_argument("backup whole-image checksum mismatch");
+}
 void Device::copy_to_file(const std::string& dst_path) {
     sync();
     struct stat src{};
@@ -179,19 +194,7 @@ Device::Device(const Device& live,const BackupImage& backup)
     if (fd_<0) fail("create restore staging file");
     try {
         if (flock(fd_,LOCK_EX|LOCK_NB)<0) fail("lock staged disk");
-        Block header=backup.read(0);
-        if (std::memcmp(header.data()+marker_offset,marker,8))
-            throw std::invalid_argument("backup has no whole-image checksum");
-        write_block(fd_,0,header);
-        uint64_t expected=u32(header.data()+crc_offset) | (uint64_t(u32(header.data()+crc_offset+4))<<32);
-        std::memset(header.data()+crc_offset,0,8);
-        uint64_t crc=update_crc(0,header);
-        for (uint32_t id=1;id<total_blocks;++id) {
-            auto page=backup.read(id);
-            crc=update_crc(crc,page);
-            write_block(fd_,id,page);
-        }
-        if (crc!=expected) throw std::invalid_argument("backup whole-image checksum mismatch");
+        backup.verify_checksum(fd_);
         sync();
     } catch (...) { unlink(path_.c_str()); close(fd_); throw; }
 }

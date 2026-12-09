@@ -1,6 +1,7 @@
 #include "scheduler.hpp"
 #include "checkpoint.hpp"
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cerrno>
 #include <iostream>
@@ -116,6 +117,13 @@ void Scheduler::finish(Job& j) {
 void Scheduler::recover_jobs(SimFS& fs,RecoveredJobs& state) {
     auto roots=fs.readdir("/");
     if (std::find(roots.begin(),roots.end(),"jobs")==roots.end()) fs.mkdir("/jobs");
+    if (std::find(roots.begin(),roots.end(),"next_job_id")!=roots.end()) {
+        auto raw_id=fs.read("/next_job_id");
+        int persisted=0;
+        auto parsed=std::from_chars(raw_id.data(),raw_id.data()+raw_id.size(),persisted);
+        if (parsed.ec==std::errc{} && parsed.ptr==raw_id.data()+raw_id.size() && persisted>1)
+            state.next_id=std::max(state.next_id,persisted);
+    }
     for (const auto& name:fs.readdir("/jobs")) {
         std::string path="/jobs/"+name;
         Bytes raw;
@@ -192,8 +200,8 @@ Json Scheduler::submit(const User& user,const Json& req) {
     if (count+5>fs.free_inodes) throw HttpError(507,"insufficient inodes");
     j.tiles.resize(count);
     auto needed=remaining(j);
-    needed.data+=blocks(input.size())+blocks(1024+6*j.filename.size()+count*4);
-    needed.inodes+=4; // job directory, tiles directory, input and metadata
+    needed.data+=blocks(input.size())+blocks(1024+6*j.filename.size()+count*4)+1;
+    needed.inodes+=5; // job directory, tiles directory, input, metadata, and next_job_id
     for (const auto& entry:jobs_) {
         const auto& other=entry.second;
         if (other.status!="queued" && other.status!="running") continue;
@@ -207,6 +215,7 @@ Json Scheduler::submit(const User& user,const Json& req) {
         fs_.mkdir(j.path()+"/tiles");
         fs_.write(j.path()+"/input.bmp",input);
         checkpoint(j);
+        fs_.write("/next_job_id",std::to_string(next_id_));
     } catch (...) { erase_tree(fs_,j.path()); throw; }
     Job& job=jobs_.emplace(j.id,std::move(j)).first->second;
     event("JOB_SUBMIT",{job.id,0,0},0,"Job submitted");
@@ -225,6 +234,36 @@ Json Scheduler::jobs(const User& u) {
     Arr a;
     for (auto& [id,j]:jobs_) if (u.admin() || j.owner==u.name) a.push_back(j.summary());
     return Obj{{"jobs",std::move(a)}};
+}
+void Scheduler::erase_job(Job& j) {
+    const int id=j.id;
+    // Unpublish meta.json first so a crash mid-delete cannot resurrect a partial job on restart.
+    try { fs_.remove(j.path()+"/meta.json"); }
+    catch (const std::system_error& e) { if (e.code().value()!=ENOENT) throw; }
+    erase_tree(fs_,j.path());
+    event("JOB_DELETE",{id,0,0},0,"Job deleted");
+    // Failed jobs may still have a terminated worker awaiting reap().
+    for (auto& worker:workers_) if (worker.key.job==id) worker.key={};
+    jobs_.erase(id);
+}
+Json Scheduler::delete_job(const User& u,int id,std::optional<int64_t> expected_created) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& j=access(u,id);
+    if (expected_created && j.created!=*expected_created)
+        throw HttpError(409,"job identity mismatch");
+    if (j.status!="completed" && j.status!="failed")
+        throw HttpError(409,"cannot delete active job");
+    erase_job(j);
+    return Obj{{"deleted_job_id",id}};
+}
+Json Scheduler::cleanup(const User& u) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!u.admin()) throw HttpError(403,"forbidden");
+    Arr ids;
+    for (const auto& [id,j]:jobs_)
+        if (j.status=="completed" || j.status=="failed") ids.emplace_back(id);
+    for (const auto& id:ids) erase_job(jobs_.at(id.integer()));
+    return Obj{{"deleted_count",ids.size()},{"deleted_job_ids",std::move(ids)}};
 }
 Json Scheduler::detail(const User& u,int id) {
     std::lock_guard<std::mutex> l(mutex_);

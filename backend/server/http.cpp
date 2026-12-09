@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <iostream>
 #include <netinet/in.h>
+#include <optional>
 #include <poll.h>
 #include <sstream>
 #include <system_error>
@@ -235,6 +236,16 @@ Response route(Scheduler& s,Sessions& sessions,const Request& r) {
         if (p[2]=="restore") return json(200,s.restore_backup(u));
     }
     if (p.size()>=2 && p[1]=="jobs") {
+        if (p.size()==3 && post && p[2]=="cleanup") return json(200,s.cleanup(u));
+        if (p.size()==3 && r.method=="DELETE") {
+            std::optional<int64_t> expected_created;
+            if (q!=r.target.npos) {
+                auto query=r.target.substr(q+1);
+                if (query.compare(0,14,"created_at_ms=")!=0) throw HttpError(400,"invalid delete query");
+                expected_created=decimal<int64_t>(query.substr(14));
+            }
+            return json(200,s.delete_job(u,decimal<int>(p[2]),expected_created));
+        }
         if (p.size()==2 && post) return json(201,s.submit(u,Json::parse(r.body)));
         if (p.size()==2 && get) return json(200,s.jobs(u));
         if (p.size()>=3 && get) {
@@ -284,7 +295,7 @@ void handle(int fd,Scheduler& s,Sessions& sessions,const std::atomic<bool>& stop
     }
     send_all(fd,"HTTP/1.1 "+std::to_string(res.status)+" "+reason(res.status)+"\r\nContent-Type: "+res.type+
         "\r\nContent-Length: "+std::to_string(res.body.size())+"\r\nConnection: close\r\nAccess-Control-Allow-Origin: *"
-        "\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\n\r\n");
+        "\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\n\r\n");
     send_all(fd,res.body);
 }
 }

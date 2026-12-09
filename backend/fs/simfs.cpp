@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstring>
 #include <system_error>
+#include <sys/stat.h>
 
 namespace pis {
 namespace {
@@ -109,20 +110,40 @@ uint64_t SimFS::generation() {
     return generation_;
 }
 std::optional<uint64_t> SimFS::inspect_backup(const std::string& path) {
+    auto info=inspect_backup_info(path);
+    if (info.timestamp_ms && !info.generation) throw std::invalid_argument("invalid backup");
+    return info.generation;
+}
+BackupInfo SimFS::inspect_backup_info(const std::string& path) {
     std::lock_guard<std::mutex> lock(mutex_);
+    struct stat st{};
+    if (::stat(path.c_str(),&st)<0) {
+        if (errno!=ENOENT) error(errno,"stat backup");
+        backup_key_.reset();
+        return {};
+    }
+    BackupKey key{st.st_dev,st.st_ino,st.st_size,st.st_mtim.tv_sec,st.st_mtim.tv_nsec};
+    if (backup_key_ && *backup_key_==key) return cached_backup_;
+    BackupInfo info{int64_t(st.st_mtim.tv_sec)*1000+st.st_mtim.tv_nsec/1000000,std::nullopt};
     try {
         BackupImage image(path);
-        auto gen=std::max(header_generation(image.read(0)),header_generation(image.read(1)));
-        if (!gen) throw std::invalid_argument("no valid backup superblock");
-        return gen;
+        image.verify_checksum();
+        info.generation=load_metadata(image,true).generation;
+    } catch (const std::invalid_argument&) {
+        // The file exists, but its size, checksum or metadata is invalid.
     } catch (const std::system_error& e) {
-        if (e.code().value()==ENOENT) return std::nullopt;
-        throw;
+        if (e.code().value()!=ENOENT) throw;
+        backup_key_.reset();
+        return {};
     }
+    cached_backup_=info;
+    backup_key_=key;
+    return info;
 }
 uint64_t SimFS::backup(const std::string& path) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!writable_) error(EIO,"disk needs remount");
+    backup_key_.reset();
     disk_.copy_to_file(path);
     return generation_;
 }

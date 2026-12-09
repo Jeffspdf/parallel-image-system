@@ -128,6 +128,82 @@ html, body {
   color: var(--g-green);
   background: var(--g-green-soft);
 }
+.live-pill.is-reconnecting {
+  color: var(--g-amber);
+  background: var(--g-amber-soft);
+}
+.live-pill.is-reconnecting .pulse-dot {
+  background: var(--g-amber);
+  animation: none;
+}
+.live-pill.is-disconnected {
+  color: var(--g-red);
+  background: var(--g-red-soft);
+}
+.live-pill.is-disconnected .pulse-dot {
+  background: var(--g-red);
+  animation: none;
+}
+
+.preview-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  margin-bottom: 20px;
+  border-radius: var(--radius-md);
+  background: var(--g-amber-soft);
+  border: 1px solid rgba(253, 214, 99, 0.4);
+  color: var(--g-amber);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.head-actions { display: flex; align-items: center; gap: 8px; }
+.compact-seg { padding: 3px; }
+.compact-seg .seg-btn { padding: 5px 12px; font-size: 12px; }
+.text-danger { color: var(--g-red); font-weight: 500; }
+
+.job-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn-mini-del {
+  padding: 2px 8px;
+  border-radius: var(--pill);
+  border: 1px solid rgba(242, 139, 130, 0.35);
+  background: transparent;
+  color: var(--g-red);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.btn-mini-del:hover {
+  background: var(--g-red-solid);
+  color: #fff;
+  border-color: transparent;
+}
+
+.gantt-idle-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding-left: 12px;
+  font-size: 11px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.kpi-bar.queue-split {
+  background: rgba(168, 199, 250, 0.25);
+}
+.kpi-bar.queue-split.is-empty {
+  background: var(--surface-2);
+}
 
 .pulse-dot {
   width: 8px;
@@ -1022,6 +1098,7 @@ input:focus, select:focus {
 .event-item.WORKER_SPAWN { border-left-color: var(--g-purple-solid); }
 .event-item.FS_BACKUP { border-left-color: var(--g-blue); }
 .event-item.FS_RESTORE { border-left-color: var(--g-amber); }
+.event-item.JOB_DELETE { border-left-color: var(--muted); }
 
 .event-head {
   display: flex;

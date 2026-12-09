@@ -85,11 +85,14 @@ class Scheduler {
     void exchange(Worker&);
     void accept_result(Worker&);
     Job& access(const User&,int);
+    void erase_job(Job&);
 public:
     Scheduler(SimFS&,int workers,std::string policy="priority");
     ~Scheduler();
     Json submit(const User&,const Json&);
     Json jobs(const User&);
+    Json delete_job(const User&,int,std::optional<int64_t> expected_created=std::nullopt);
+    Json cleanup(const User&);
     Json detail(const User&,int);
     Json history(const User&,int,int);
     Bytes image(const User&,int,int); // tile -1 selects output
